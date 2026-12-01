@@ -185,7 +185,13 @@ async function main() {
     await page.getByRole('dialog',{name:'Navigation',exact:true}).getByRole('button',{name:'Companies',exact:true}).click();
     const csvAction=page.getByRole('button',{name:'Import / export',exact:true});
     const newAction=page.getByRole('button',{name:'New company',exact:true}).first();
-    for(const action of [csvAction,newAction])assert.equal(await action.evaluate(button=>{const b=button.getBoundingClientRect(),label=button.querySelector('span')?.getBoundingClientRect();return b.left>=0&&b.right<=innerWidth+1&&!!label&&label.left>=b.left-1&&label.right<=b.right+1}),true,'Visible toolbar label escaped its own hit target.');
+    for(const action of [csvAction,newAction])assert.equal(await action.evaluate(button=>{
+      const b=button.getBoundingClientRect(),walker=document.createTreeWalker(button,NodeFilter.SHOW_TEXT),labels:DOMRect[]=[];
+      // A label may be a span or adjacent React text nodes. Measure its actual
+      // rendered text, so the check catches hidden/clipped labels in either form.
+      while(walker.nextNode())if(walker.currentNode.textContent?.trim()){const range=document.createRange();range.selectNodeContents(walker.currentNode);labels.push(range.getBoundingClientRect());}
+      return b.left>=0&&b.right<=innerWidth+1&&labels.length>0&&labels.every(label=>label.width>1&&label.height>8&&label.left>=b.left-1&&label.right<=b.right+1);
+    }),true,'Visible toolbar label escaped its own hit target.');
     await csvAction.click();
     const transfer=page.getByRole('dialog',{name:'Import / export CSV',exact:true});
     await transfer.getByLabel('CSV file',{exact:true}).waitFor();
