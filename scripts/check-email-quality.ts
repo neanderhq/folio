@@ -38,7 +38,7 @@ async function main(){
     const action=page.getByRole('link',{name:'Review invitation',exact:true});assert.equal(await action.getAttribute('href'),url);const links=await page.locator('a').evaluateAll(nodes=>nodes.map(n=>(n as HTMLAnchorElement).href));assert.deepEqual(links,[url,url]);
     const box=await action.boundingBox();assert(box&&box.height>=44&&box.width>=44);await page.keyboard.press('Tab');assert.equal(await action.evaluate(e=>e===document.activeElement),true);const focus=await action.evaluate(e=>({style:getComputedStyle(e).outlineStyle,width:parseFloat(getComputedStyle(e).outlineWidth)}));assert(focus.style!=='none'&&focus.width>=2);await page.keyboard.press('Tab');assert.equal(await page.locator('a').nth(1).evaluate(e=>e===document.activeElement),true);
     const axe=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();assert.deepEqual(axe.violations,[],'Email has an in-scope accessibility violation');
-    if(out)await page.screenshot({path:join(out,'invitation-'+index+'-'+width+'.png'),fullPage:true,animations:'disabled'});
+    if(out){await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:join(out,'invitation-'+index+'-'+width+'.png'),fullPage:true,animations:'disabled'});}
     renders.push({case:index,width,height:812,images:'disabled',keyboard:'CTA then fallback link; visible focus',action_box:box,axe_violations:axe.violations,axe_incomplete:axe.incomplete});
    }
   }
