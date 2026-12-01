@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "foundation_id": "shadcn",
+  "foundation_version": "1.0.0",
+  "status": "ready",
+  "profile": "nextjs",
+  "theme": {
+    "accent": "#2563eb",
+    "mood": "neutral"
+  },
+  "theme_pending": false,
+  "css_seed_sha256": "914063d3c1f33988a00933f5d76bf89774146ea555e62cbfc83566bbb413b8e6",
+  "adjustments": []
+}

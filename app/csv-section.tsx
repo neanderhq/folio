@@ -1,7 +1,8 @@
 'use client';
+import { AppInput } from "./controls";
 import { useState } from 'react';
 import { CSV_FIELDS, CSV_MAX_BYTES, parseCsv, type ImportMode, type ImportType, type RowOutcome } from '../shared/csv';
-import { AttioButton } from '../src/neander-design-pack/attio/1.1.0/AttioBlocks';
+import { AttioButton } from '../src/neander-design-pack/attio/2.0.0/AttioBlocks';
 
 type Result = { status: 'preview' | 'completed'; total: number; outcomes: RowOutcome[]; counts: { create: number; update: number; unchanged: number; error: number } };
 export default function CsvSection({ type, workspaceId, canWrite, onImported }: { type: ImportType; workspaceId: string; canWrite: boolean; onImported: () => Promise<void> }) {
@@ -43,7 +44,7 @@ export default function CsvSection({ type, workspaceId, canWrite, onImported }: 
     <p>Export records in this workspace. Spreadsheet formulas are made safe. Import is synchronous and limited to 10 MB, 10,000 rows, and the workspace&apos;s 500 records per collection. No background job is created.</p>
     <AttioButton leadingIcon="download" disabled={busy} onClick={() => void download()}>Download {type} CSV</AttioButton>
     {canWrite && <><h3>Import {type}</h3><p>{type === 'companies' ? 'Match companies by domain. A domain is required for every imported row.' : 'Match people by email. Each row needs the domain of a company already in this workspace.'} Review the preview before saving.</p>
-      <label className="field">CSV file<input type="file" accept=".csv,text/csv" onChange={e => void choose(e.target.files?.[0] || null)} /></label>
+      <label className="field">CSV file<AppInput type="file" accept=".csv,text/csv" onChange={e => void choose(e.target.files?.[0] || null)} /></label>
       {!!headers.length && <><div className="formgrid">{CSV_FIELDS[type].map(field => <label className="field" key={field}>{field}<select value={mapping[field] || ''} onChange={e => { setMapping(old => ({ ...old, [field]: e.target.value })); setResult(null); }}><option value="">Do not map</option>{headers.map(header => <option key={header} value={header}>{header}</option>)}</select></label>)}</div>
         <label className="field">Import mode<select value={mode} onChange={e => { setMode(e.target.value as ImportMode); setResult(null); }}><option value="upsert">Create or update</option><option value="create-only">Create only</option><option value="update-only">Update only</option></select></label>
         <AttioButton disabled={busy} onClick={() => void request('preview')}>{busy ? 'Working…' : 'Preview rows'}</AttioButton>

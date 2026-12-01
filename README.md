@@ -15,17 +15,19 @@ A workspace CRM for companies, contacts, deals and the work around them.
 - Let Admin-managed stage-change rules create assigned follow-up tasks atomically, with explicit timezone deadlines and execution history.
 - Organize records into private/shared lists and saved table or board views. Deal lists support typed AND filters, business/custom columns and stable sorting, with currency and archived-field safeguards.
 - Add custom fields, import/export CSV and review reports.
-- Control workspace access with Admin, Member and Viewer roles.
+- Create a company workspace from empty first use, then invite a verified colleague directly.
+- Control workspace access with Admin, Member and Viewer roles; resend/revoke email-bound invitations.
+- Use Neander’s shared shadcn1.0.0 controls and native managed identity/email.
 
 ## How this fits into Neander
 
 This is the open-source app behind Neander’s **Folio** starter. You can
-run and modify it on its own without a Neander account, or use it as a starting
-point in Neander.
+develop it locally with disposable provider fixtures. Neander is the supported
+deployment target and provisions its database, native identity and invitation email.
 
 1. Choose **Use Template** in [Neander](https://neander.ai).
 2. Neander creates a normal project from a registered version of this repository,
-   with fresh Git history, and publishes a working app with sample data.
+   with fresh Git history and its own managed services. Open the app from its normal entry.
 3. Open the live app and continue in the project. Prompt Neander to make changes
    in the codebase, just as you would in any other project.
 4. Use **Publish** again when you want your changes reflected in the live app.
@@ -36,7 +38,7 @@ checkout; web projects use Neander’s managed project source.
 
 ## Run locally
 
-Stack: Next.js, React, TypeScript, PostgreSQL and Drizzle; database-backed email/password sessions.
+Stack: Next.js, React, TypeScript, PostgreSQL and Drizzle; native Identity Platform/Firebase authentication, native SES invitation email and hashed app sessions.
 
 Use **Node 24.22.3** and **pnpm 11.18.0**. Versions are listed in
 `mise.toml`; if you use mise, run `mise install`. Install Docker for the local
@@ -77,22 +79,29 @@ publishes a project. Keep your local environment file out of Git.
 ```sh
 node --env-file=.env.local .neander/migrate.mjs
 node --env-file=.env.local scripts/initialize-template.mjs
-pnpm dev
+pnpm dev:fixtures
 ```
 
 Open **http://127.0.0.1:3000**.
 
-Create an account and workspace using the app. Template initialization enables
-fictional CRM data for new workspaces; it creates no shared account or password.
+Create and verify a native account, then create a workspace using the app. The local
+fixture command prints the official emulator email-action links and fictional SES inbox.
+New workspaces start empty; fictional examples are an explicit opt-in. Template
+initialization only enables that option; it creates no shared account or password.
 Existing workspaces can be explicitly seeded with `DEMO_WORKSPACE_ID=<uuid> pnpm seed`.
 
 ### Try the CRM flow
 
-Create an account and workspace, open **Companies** or **Deals**, and edit a fictional record. Add a note or task, then check the board and reports.
+Create a company and linked person, invite a colleague from **Members & settings**,
+and open the invitation in a separate browser context. The colleague joins as the
+chosen role without creating another workspace and can perform an authorized first
+action. Add a note or task, then check the board and reports. Mailbox content remains
+private to its connector, including from other admins.
 
 ## Sample data
 
-Fictional companies, contacts, deals, notes and tasks in each new private workspace after template initialization.
+Optional, clearly labelled fictional companies, contacts, deals, notes and tasks.
+The first workspace is empty unless its admin explicitly chooses examples.
 
 All sample people, organizations and responses are fictional. Seed retries preserve
 existing changes and credentials. Normal app restarts do not reset your data.
@@ -109,9 +118,9 @@ pnpm build
 ```
 
 Public CI runs these app checks and a production build without Neander’s private
-publishing tools or cloud credentials. Full template image/database verification
-and library publication are run manually by Neander maintainers in private CI.
-Merging a contribution does not automatically update the template library.
+publishing tools or cloud credentials. The existing central Neander publisher verifies and releases approved source-pinned
+template versions. A PR check or local fixture pass is not a publication, running
+deployment or managed-preview acceptance.
 
 ## Repository layout
 

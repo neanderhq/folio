@@ -20,7 +20,8 @@ TypeScript is the existing static gate; this migration does not introduce a new 
 
 Production HTTP/static assets, private signup/workspaces, CRM behavior and isolation, seed retries, preserved edits/deletions and container replacement.
 
-The optional `NEANDER_TEMPLATE_BROWSER_TESTS=1` pass requires Chromium installed
+The production gate sets `NEANDER_TEMPLATE_BROWSER_TESTS=1` and installs Chromium.
+A local browser pass requires Chromium installed
 with `pnpm exec playwright install --with-deps chromium`. It runs the rendered
 record editor regression against the same built container: repeated refresh keeps one
 set of controls, opening an editor uses current values, cancelled drafts stay
@@ -63,4 +64,12 @@ do not replace real app checks with boilerplate-only assertions.
 
 `DATABASE_URL=<disposable PostgreSQL URL> pnpm exec tsx scripts/check-mail.ts` uses a locally controlled HTTP OAuth/Gmail provider with the production Google OAuth library. It verifies PKCE/code/refresh, session/expiry/replay/denial/mismatch, explicit label opt-in, encrypted private persistence, pagination/rate-limit retry/dedup/reconciliation, identity/tenant/role boundaries and disconnect races/deletion without a key. It supplies fictional configuration only for this process. Production verification invokes it; no live Gmail credentials are required. See [configuration and limits](email-capture.md).
 
-The optional production browser pass also runs `scripts/check-selected-features-ui.ts`: keyboard rule/stage transitions, stale rule/view drafts and recovery, typed AND filters/columns after reload,375px editing and the unconfigured capture boundary. Against an explicitly controlled-provider built app it additionally exercises consent, label selection, separate opt-in, paginated private capture, persistence/record links and deletion. Evidence output shares `NEANDER_TEMPLATE_UI_EVIDENCE`. A configured UI test refuses to use a real provider.
+The production browser pass also runs `scripts/check-selected-features-ui.ts`: keyboard rule/stage transitions, stale rule/view drafts and recovery, typed AND filters/columns after reload,375px editing and the unconfigured capture boundary. Against an explicitly controlled-provider built app it additionally exercises consent, label selection, separate opt-in, paginated private capture, persistence/record links and deletion. Evidence output shares `NEANDER_TEMPLATE_UI_EVIDENCE`. A configured UI test refuses to use a real provider.
+
+## Native company launch and upgrades
+
+The production verifier starts its own official Firebase Auth emulator and fictional native-SES HTTP inbox, using dynamic ports and a demo project; no live accounts/credentials. Native-provider fixture setup runs outside blocking child checks so email requests can complete. Existing CRM suites set up identities through the emulator and real invitation APIs, then retain their original domain assertions. All twelve PostgreSQL suites and a populated historical0–14→15 migration regression run in the existing production gate. The upgrade database is uniquely named, explicitly empty and dropped after testing; only this disposable CI database requires CREATEDB.
+
+`check-company-onboarding.ts` verifies empty workspace/company/contact, private scopes, hashed invitations, email payload, Admin/Member/Viewer, concurrent/replayed acceptance, rotation/revoke/expiry, unverified/disabled/revoked identity, native configuration failure and uncertain send. `check-company-entry-ui.ts` exercises real browser normal entry through verified first admin and a separate375px colleague, invitation email fixture, shared note/reload and shared-control import/DOM evidence. It records raw videos and reviewed frames only to an explicitly selected ignored evidence directory. Official emulator OOB email actions are disclosed, not real inbox delivery.
+
+Current production dependencies pin a patched grpc-js transitive version for the Firebase SDK; scans remain required. Local fixture verification does not pass actual managed-preview acceptance or optional live Gmail.
