@@ -50,14 +50,14 @@ async function main() {
       }
       throw new Error('Built image did not become ready within 60 seconds.');
     };
-    const register = async (label: string) => {
+    const register = async (label: string, examples = true) => {
       const email=`${label}-${randomUUID()}@example.test`,password=randomUUID();
       const response=await request('/api/auth',undefined,{action:'session',idToken:await fixtureToken(email,password,true)});
       const cookie = response.headers.getSetCookie().map(item => item.split(';')[0]).join('; ');
       assert(cookie.includes('ledger_session='));
       const me = await (await request('/api/auth', { cookie, workspace: '', user: '' })).json();
       const provisional={cookie,workspace:'',user:me.user.id};
-      const created=await (await request('/api/auth',provisional,{action:'createWorkspace',name:`Fictional ${label}`,examples:true},'POST',201)).json();
+      const created=await (await request('/api/auth',provisional,{action:'createWorkspace',name:`Fictional ${label}`,examples},'POST',201)).json();
       const account={...provisional,workspace:created.workspace.id};
       workspaceIds.push(account.workspace); userIds.push(account.user);
       return account;
@@ -84,7 +84,7 @@ async function main() {
     await runFile('node', ['--import', 'tsx', 'scripts/check-business-views.ts'], { stdio: 'inherit', timeout: 120_000 });
     await runFile('node', ['--import', 'tsx', 'scripts/check-mail.ts'], { stdio: 'inherit', timeout: 120_000 });
     for(const suite of ['check-csv-api','check-custom-fields','check-lists-api','check-productivity','check-record-edits','check-record-lifecycle','check-reports-api','check-company-onboarding'])await runFile('node',['--import','tsx',`scripts/${suite}.ts`],{stdio:'inherit',timeout:150000});
-    const existing = await register('existing');
+    const existing = await register('existing',false);
     await runFile('node', ['scripts/initialize-template.mjs'], { stdio: 'inherit' });
     assert.equal((await client.query("SELECT enabled FROM crm_template_settings WHERE id='attio-starter-v1'")).rows[0].enabled, false);
     await client.query("UPDATE crm_template_settings SET enabled=true WHERE id='attio-starter-v1'");
@@ -112,9 +112,12 @@ async function main() {
     assert.equal(persisted.notes.length, 2, 'Retry must not recreate deleted sample records.');
     assert.equal((await records(other)).companies.filter(item => item.name === 'My renamed company').length, 0);
     assert.equal((await records(existing)).companies.length, 0);
-    const additional = await (await request('/api/auth', owner, { action: 'createWorkspace', name: 'Second private workspace' }, 'POST', 201)).json();
+    const additional = await (await request('/api/auth', owner, { action: 'createWorkspace', name: 'Second private workspace', examples: true }, 'POST', 201)).json();
     workspaceIds.push(additional.workspace.id);
     assert.equal((await records({ ...owner, workspace: additional.workspace.id })).companies.length, 3);
+    const emptyWorkspace=await (await request('/api/auth',owner,{action:'createWorkspace',name:'Empty private workspace'},'POST',201)).json();
+    workspaceIds.push(emptyWorkspace.workspace.id);
+    assert.equal((await records({...owner,workspace:emptyWorkspace.workspace.id})).companies.length,0,'Default remains empty after restart.');
     console.log('Verified production image: static assets, literal secrets, seeded private signup/workspaces, isolation, persistent edits/deletion, initialization retry and container replacement.');
   } catch (error) {
     if (started) console.error(docker('logs', '--tail', '50', name));

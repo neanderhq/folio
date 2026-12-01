@@ -52,6 +52,7 @@ async function main() {
       }), true, `Long account identity overflowed the sidebar at ${width}px.`);
     }
     await page.setViewportSize({ width: 1440, height: 960 });
+    assert.equal(await page.locator('.desktop-sidebar').evaluate(element=>element.getBoundingClientRect().right<=document.querySelector('main.main')!.getBoundingClientRect().left+1),true,'Sidebar overlaps the main workspace.');
     await capture('sidebar-account-contained');
     const searchOpener = page.getByRole('button', { name: 'Search ⌘ K', exact: true });
     await searchOpener.focus(); await page.keyboard.press('Control+k');
