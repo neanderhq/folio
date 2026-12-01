@@ -11,7 +11,9 @@ export function authConfiguration(){
  if(process.env.FIREBASE_AUTH_EMULATOR_HOST){
   const emulator=new URL(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}`),origin=new URL(process.env.FOLIO_APP_URL||'https://invalid');
   if(process.env.FOLIO_TEST_PROVIDERS!=='1'||!config.projectId!.startsWith('demo-')||!['127.0.0.1','localhost','host.docker.internal'].includes(emulator.hostname)||!['127.0.0.1','localhost'].includes(origin.hostname))throw new AccessError('Auth emulator is restricted to isolated loopback tests.',503);
-  emulatorUrl=emulator.origin;
+  // Admin SDK uses its server address; a browser on the loopback app host
+  // must use that host, not Docker's internal host alias.
+  emulatorUrl=`http://${origin.hostname}:${emulator.port}`;
  }
  return {...config as {[K in keyof typeof config]:string},...(emulatorUrl?{emulatorUrl}:{}),providers:process.env.NEANDER_AUTH_PROVIDERS||'password'};
 }

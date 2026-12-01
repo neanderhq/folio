@@ -20,7 +20,8 @@ TypeScript is the existing static gate; this migration does not introduce a new 
 
 Production HTTP/static assets, private signup/workspaces, CRM behavior and isolation, seed retries, preserved edits/deletions and container replacement.
 
-The optional `NEANDER_TEMPLATE_BROWSER_TESTS=1` pass requires Chromium installed
+The production gate sets `NEANDER_TEMPLATE_BROWSER_TESTS=1` and installs Chromium.
+A local browser pass requires Chromium installed
 with `pnpm exec playwright install --with-deps chromium`. It runs the rendered
 record editor regression against the same built container: repeated refresh keeps one
 set of controls, opening an editor uses current values, cancelled drafts stay
@@ -63,7 +64,7 @@ do not replace real app checks with boilerplate-only assertions.
 
 `DATABASE_URL=<disposable PostgreSQL URL> pnpm exec tsx scripts/check-mail.ts` uses a locally controlled HTTP OAuth/Gmail provider with the production Google OAuth library. It verifies PKCE/code/refresh, session/expiry/replay/denial/mismatch, explicit label opt-in, encrypted private persistence, pagination/rate-limit retry/dedup/reconciliation, identity/tenant/role boundaries and disconnect races/deletion without a key. It supplies fictional configuration only for this process. Production verification invokes it; no live Gmail credentials are required. See [configuration and limits](email-capture.md).
 
-The optional production browser pass also runs `scripts/check-selected-features-ui.ts`: keyboard rule/stage transitions, stale rule/view drafts and recovery, typed AND filters/columns after reload,375px editing and the unconfigured capture boundary. Against an explicitly controlled-provider built app it additionally exercises consent, label selection, separate opt-in, paginated private capture, persistence/record links and deletion. Evidence output shares `NEANDER_TEMPLATE_UI_EVIDENCE`. A configured UI test refuses to use a real provider.
+The production browser pass also runs `scripts/check-selected-features-ui.ts`: keyboard rule/stage transitions, stale rule/view drafts and recovery, typed AND filters/columns after reload,375px editing and the unconfigured capture boundary. Against an explicitly controlled-provider built app it additionally exercises consent, label selection, separate opt-in, paginated private capture, persistence/record links and deletion. Evidence output shares `NEANDER_TEMPLATE_UI_EVIDENCE`. A configured UI test refuses to use a real provider.
 
 ## Native company launch and upgrades
 

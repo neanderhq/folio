@@ -66,6 +66,7 @@ async function main() {
     start(); await ready();
     await runFile('python3', ['scripts/test_entrypoint.py'], { stdio: 'inherit', env: { ...process.env, ...(emulated ? { DOCKER_DEFAULT_PLATFORM: 'linux/amd64', NEANDER_TEMPLATE_EMULATED: '1' } : {}) } });
     await runFile('python3', ['scripts/smoke.py', origin.origin], { stdio: 'inherit' });
+    if(process.env.NEANDER_TEMPLATE_BROWSER_TESTS==='1')await runFile('node',['--import','tsx','scripts/check-company-entry-ui.ts'],{stdio:'inherit',timeout:180000,env:{...process.env,NEANDER_TEMPLATE_UI_ORIGIN:origin.origin}});
     if (process.env.NEANDER_TEMPLATE_BROWSER_TESTS === '1') {
       await runFile('node', ['--import', 'tsx', 'scripts/check-record-editor-ui.ts'], {
         stdio: 'inherit', timeout: 180_000,
