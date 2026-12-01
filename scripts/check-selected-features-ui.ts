@@ -1,3 +1,4 @@
+import { fixtureToken } from './support/auth-fixture';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -9,7 +10,7 @@ async function main(){
  assert(origin.protocol==='http:'&&['127.0.0.1','localhost'].includes(origin.hostname));assert(database&&database===process.env.NEANDER_TEMPLATE_TEST_DATABASE_URL,'Select the same disposable database explicitly');if(evidence)mkdirSync(evidence,{recursive:true});
  const browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHANNEL?{channel:process.env.PLAYWRIGHT_CHANNEL}:{})}),context=await browser.newContext({viewport:{width:1440,height:960},timezoneId:'Asia/Kolkata'}),page=await context.newPage();page.setDefaultTimeout(15000);const errors:string[]=[],checks:string[]=[];page.on('pageerror',e=>errors.push(e.message));let workspace='',user='';
  const snap=async(name:string)=>{if(evidence)await page.screenshot({path:join(evidence,name+'.png'),animations:'disabled',fullPage:false});};
- const request=async(method:'get'|'post'|'patch',path:string,data?:object,status=200)=>{const cookie=(await context.cookies()).map(c=>c.name+'='+c.value).join('; '),r=await context.request[method](new URL(path,origin).href,{headers:{origin:origin.origin,'x-workspace-id':workspace,cookie},...(data?{data}:{})});assert.equal(r.status(),status,await r.text());return r.json();};
+ const request=async(method:'get'|'post'|'patch',path:string,data?:object,status=200)=>{if(path==='/api/auth'&&data&&'action'in data&&data.action==='register'){const b=data as unknown as {email:string;password:string;workspaceName:string};await request('post',path,{action:'session',idToken:await fixtureToken(b.email,b.password,true)});return request('post',path,{action:'createWorkspace',name:b.workspaceName},201)}const cookie=(await context.cookies()).map(c=>c.name+'='+c.value).join('; '),r=await context.request[method](new URL(path,origin).href,{headers:{origin:origin.origin,'x-workspace-id':workspace,cookie},...(data?{data}:{})});assert.equal(r.status(),status,await r.text());return r.json();};
  const nav=async(name:string,p:Page=page)=>{if(p.viewportSize()!.width<761)await p.getByRole('button',{name:'Open navigation',exact:true}).click();await p.getByRole('navigation',{name:'Workspace',exact:true}).filter({visible:true}).getByRole('button',{name,exact:true}).click();};
  const noOverflow=async()=>assert.equal(await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth})).then(x=>x.scroll<=x.width+1),true,'Page overflow at measured phone viewport');
  try{

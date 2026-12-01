@@ -1,3 +1,4 @@
+import { fixtureToken } from './support/auth-fixture';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -26,7 +27,8 @@ async function main() {
     // The production session is Secure. Supply the real session explicitly for
     // loopback HTTP API assertions, as the existing image verifier does.
     const cookie = (await context.cookies()).map(item=>`${item.name}=${item.value}`).join('; ');
-    const response = await context.request[method](new URL(path, origin).href, { headers: { origin: origin.origin, 'x-workspace-id': workspace, cookie }, ...(data ? { data } : {}) });
+    if(path==='/api/auth'&&data&&'action' in data&&data.action==='register'){const b=data as unknown as {email:string;password:string;workspaceName:string};await request('post',path,{action:'session',idToken:await fixtureToken(b.email,b.password,true)});return request('post',path,{action:'createWorkspace',name:b.workspaceName},201)}
+      const response = await context.request[method](new URL(path, origin).href, { headers: { origin: origin.origin, 'x-workspace-id': workspace, cookie }, ...(data ? { data } : {}) });
     assert.equal(response.status(), status, await response.text());
     return response.json();
   };
@@ -119,8 +121,8 @@ async function main() {
     assert.equal(saved.owner, 'Reviewed draft'); assert.equal(saved.stage, 'Proposal');
     await page.getByRole('tab', { name: 'Notes', exact: true }).focus();
     await page.keyboard.press('ArrowRight');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'tab' && document.activeElement.textContent?.trim() === 'Tasks' && document.activeElement.getAttribute('aria-selected') === 'true');
     assert.equal(await page.getByRole('tab', { name: 'Tasks', exact: true }).getAttribute('aria-selected'), 'true');
-    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'tab' && document.activeElement.textContent?.trim() === 'Tasks');
     await pipeline.focus();
     assert.equal(await pipeline.evaluate(element => element === document.activeElement), true);
     const keyboardSave = page.waitForResponse(response => response.url().endsWith('/api/crm') && response.request().method() === 'PATCH' && response.status() === 200);

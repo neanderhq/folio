@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { controlledProvider } from './mail-controlled-provider';
-import { GET as authGet, POST as authPost } from '../app/api/auth/route';
+import { GET as authGet, POST as authPost } from './support/auth-fixture';
 import { POST as crmPost, PATCH as crmPatch } from '../app/api/crm/route';
 import { GET as mailGet, POST as mailPost, DELETE as mailDelete } from '../app/api/mail/route';
 import { GET as callback } from '../app/api/mail/callback/route';

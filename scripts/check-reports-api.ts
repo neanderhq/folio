@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Client } from 'pg';
-import { POST as authPost, GET as authGet } from '../app/api/auth/route';
+import { POST as authPost, GET as authGet } from './support/auth-fixture';
 import { POST as crmPost, PATCH as crmPatch } from '../app/api/crm/route';
 import { GET as reportsGet } from '../app/api/reports/route';
 import { GET as historyGet } from '../app/api/deals/history/route';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
-import { GET as authGet, POST as authPost } from '../app/api/auth/route';
+import { GET as authGet, POST as authPost } from './support/auth-fixture';
 import { GET as crmGet, POST as crmPost, PATCH as crmPatch } from '../app/api/crm/route';
 import { GET as ruleGet, POST as rulePost } from '../app/api/followups/route';
 import { GET as inboxGet } from '../app/api/productivity/route';

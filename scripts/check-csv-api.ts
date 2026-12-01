@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Client } from 'pg';
-import { POST as authPost, GET as authGet } from '../app/api/auth/route';
+import { POST as authPost, GET as authGet } from './support/auth-fixture';
 import { GET as csvGet, POST as csvPost } from '../app/api/csv/route';
 import { csvCell, parseCsv } from '../shared/csv';
 
