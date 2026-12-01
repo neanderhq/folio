@@ -180,8 +180,18 @@ async function main() {
     const savedTask = (await request('get', '/api/crm')).tasks.find((item: { id: number }) => item.id === createdTask.id);
     assert.equal(savedTask.dueDate, '2026-11-25', 'Editing/completing a task discarded its changed deadline.');
     assert.equal(savedTask.done, true);
+    await page.goto(new URL(`/?workspace=${workspace}`,origin).href);
+    await page.getByRole('button',{name:'Open navigation',exact:true}).click();
+    await page.getByRole('dialog',{name:'Navigation',exact:true}).getByRole('button',{name:'Companies',exact:true}).click();
+    const csvAction=page.getByRole('button',{name:'Import / export',exact:true});
+    const newAction=page.getByRole('button',{name:'New company',exact:true}).first();
+    for(const action of [csvAction,newAction])assert.equal(await action.evaluate(button=>{const b=button.getBoundingClientRect(),label=button.querySelector('span')?.getBoundingClientRect();return b.left>=0&&b.right<=innerWidth+1&&!!label&&label.left>=b.left-1&&label.right<=b.right+1}),true,'Visible toolbar label escaped its own hit target.');
+    await csvAction.click();
+    const transfer=page.getByRole('dialog',{name:'Import / export CSV',exact:true});
+    await transfer.getByLabel('CSV file',{exact:true}).waitFor();
+    await capture('phone-csv-toolbar');await page.keyboard.press('Escape');
     assert.deepEqual(errors, []);
-    if (evidence) writeFileSync(join(evidence, 'record-editor-results.json'), JSON.stringify({ outcome: 'passed', checks: ['long account identity contained at 1440px and 1024px','workspace search forward/reverse Tab containment and Escape return','nested editor forward/reverse Tab containment','unique controls after repeated refresh','current-stage edit without rollback','saved/cancelled draft reopening','stale conflict preserves draft and shows saved values','explicit reviewed retry','keyboard tabs and persisted stage','phone validation correction and focus return','phone task deadline creation/edit/completion/reload'], viewport: { width: 375, height: 812 }, errors }, null, 2));
+    if (evidence) writeFileSync(join(evidence, 'record-editor-results.json'), JSON.stringify({ outcome: 'passed', checks: ['long account identity contained at 1440px and 1024px','workspace search forward/reverse Tab containment and Escape return','nested editor forward/reverse Tab containment','unique controls after repeated refresh','current-stage edit without rollback','saved/cancelled draft reopening','stale conflict preserves draft and shows saved values','explicit reviewed retry','keyboard tabs and persisted stage','phone validation correction and focus return','phone task deadline creation/edit/completion/reload','375px visible toolbar labels inside distinct hit targets and real CSV open'], viewport: { width: 375, height: 812 }, errors }, null, 2));
     console.log('Rendered record editor passed: sidebar containment, search/nested modal Tab loops, refresh uniqueness, current values, cancelled drafts, stale conflict review, keyboard stage/tabs, 375px validation, dated task creation/edit/completion and persistence.');
   } catch (error) {
     await capture('failure');

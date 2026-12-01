@@ -440,3 +440,11 @@ p{line-height:1.6}
 dialog.at-block-modal{margin:auto}
 /* This application's qualified rail stays inside its responsive flex column. */
 .folio-workspace .at-sidebar{width:100%;min-width:0;padding:0}.folio-workspace .at-sidebar-head{height:48px;min-height:48px;margin:0;padding:0 10px}.folio-workspace .home-nav,.folio-workspace .sidebarfoot button,.folio-workspace .sidebar-search>button:first-child,.folio-workspace .workspace-switcher,.folio-workspace .home-links>button{justify-content:flex-start}
+/* Keep visible action labels and hit targets together when the toolbar wraps.
+   The pack's icon-only compact mode is not used by Folio's labelled actions. */
+.folio-workspace .records-collection .at-collection-toolbar{flex-wrap:wrap;gap:8px}
+.folio-workspace .records-collection .at-collection-toolbar>div{flex-wrap:wrap;min-width:0;max-width:100%}
+.folio-workspace .records-collection .at-collection-toolbar>div:first-child{flex:1 1 120px}
+.folio-workspace .records-collection .at-collection-toolbar>div:last-child{flex:0 1 auto}
+.folio-workspace .records-collection .at-collection-toolbar button.at-block-button{position:static;width:auto;min-width:max-content;padding:0 10px;justify-content:center}
+.folio-workspace .records-collection .at-collection-toolbar button.at-block-button>span{position:static;width:auto;height:auto;overflow:visible;clip-path:none;white-space:nowrap}
