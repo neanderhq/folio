@@ -16,10 +16,11 @@
     "test": "python3 scripts/test_deployment_contract.py",
     "test:template": "tsx scripts/verify-template.ts",
     "test:policy": "python3 scripts/check_repository.py",
-    "verify": "pnpm run check && pnpm run test && pnpm run test:policy && pnpm run build",
+    "verify": "pnpm run check && pnpm run test && pnpm run test:dev-origins && pnpm run test:policy && pnpm run build",
     "test:production": "tsx scripts/verify-template.ts",
     "test:ui": "tsx scripts/check-record-editor-ui.ts",
-    "dev:fixtures": "tsx scripts/dev-fixtures.ts"
+    "dev:fixtures": "tsx scripts/dev-fixtures.ts",
+    "test:dev-origins": "tsx scripts/check-dev-origins.ts"
   },
   "dependencies": {
     "@aws-sdk/client-sesv2": "3.1181.0",
