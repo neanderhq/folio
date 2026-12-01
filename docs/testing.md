@@ -18,7 +18,26 @@ TypeScript is the existing static gate; this migration does not introduce a new 
 
 ## Production smoke coverage
 
-Production HTTP/static assets, private signup/workspaces, CRM behavior and isolation, seed retries, preserved edits/deletions and container replacement. This suite is API/HTTP based; it does not certify rendered UI.
+Production HTTP/static assets, private signup/workspaces, CRM behavior and isolation, seed retries, preserved edits/deletions and container replacement.
+
+The optional `NEANDER_TEMPLATE_BROWSER_TESTS=1` pass requires Chromium installed
+with `pnpm exec playwright install --with-deps chromium`. It runs the rendered
+record editor regression against the same built container: repeated refresh keeps one
+set of controls, opening an editor uses current values, cancelled drafts stay
+cancelled, stale saves preserve the draft and expose latest saved values for an
+explicit retry, and keyboard tabs/stage changes and phone validation persist.
+It also checks long account identities inside the sidebar at 1440px and 1024px,
+and forward/reverse Tab containment in workspace search and nested record editors.
+The browser uses a fresh profile and fictional records in the explicit disposable
+database; it never uses an authenticated personal browser profile.
+
+For local production verification, set that flag and run `pnpm test:production`
+with the usual image/database/origin variables below. An installed Chrome can be
+selected with `PLAYWRIGHT_CHANNEL=chrome`. Optional
+`NEANDER_TEMPLATE_UI_EVIDENCE=/absolute/ignored/path` saves fictional screenshots
+and a JSON result. Private template callers without the flag retain the existing
+API/HTTP verification path; this focused browser suite does not claim complete UI
+or reference-product parity.
 
 CI supplies only fictional credentials and an isolated local PostgreSQL service.
 `DATABASE_URL` and `NEANDER_TEMPLATE_TEST_DATABASE_URL` must identify the same
@@ -33,3 +52,15 @@ product acceptance, physical-device/mobile coverage, managed Neon/Cloud Run
 deployment, real email delivery or the desktop Neander Publish path. Keep the
 README's product-specific limitations. Add regression tests for behavior changes;
 do not replace real app checks with boilerplate-only assertions.
+
+## Follow-up rules
+
+`DATABASE_URL=<disposable PostgreSQL URL> pnpm exec tsx scripts/check-followups.ts` exercises persisted rules/tasks/history, role and tenant boundaries, replay/re-entry, notices, timezone dates, conflicts, downgraded assignees, a real PostgreSQL task-insert failure with atomic rollback, correction/retry and disabling. The production verifier invokes it with sample initialization disabled. It installs/removes a uniquely named fault trigger only in the explicitly disposable database.
+
+`DATABASE_URL=<disposable PostgreSQL URL> pnpm exec tsx scripts/check-business-views.ts` verifies typed AND filters, persisted columns/order/membership, zero/false/null, currency/foreign-field/type errors, stale saves, private list grants, archived-field unavailability and explicit correction. Production verification runs this suite with fictional workspaces.
+
+## Private email capture
+
+`DATABASE_URL=<disposable PostgreSQL URL> pnpm exec tsx scripts/check-mail.ts` uses a locally controlled HTTP OAuth/Gmail provider with the production Google OAuth library. It verifies PKCE/code/refresh, session/expiry/replay/denial/mismatch, explicit label opt-in, encrypted private persistence, pagination/rate-limit retry/dedup/reconciliation, identity/tenant/role boundaries and disconnect races/deletion without a key. It supplies fictional configuration only for this process. Production verification invokes it; no live Gmail credentials are required. See [configuration and limits](email-capture.md).
+
+The optional production browser pass also runs `scripts/check-selected-features-ui.ts`: keyboard rule/stage transitions, stale rule/view drafts and recovery, typed AND filters/columns after reload,375px editing and the unconfigured capture boundary. Against an explicitly controlled-provider built app it additionally exercises consent, label selection, separate opt-in, paginated private capture, persistence/record links and deletion. Evidence output shares `NEANDER_TEMPLATE_UI_EVIDENCE`. A configured UI test refuses to use a real provider.

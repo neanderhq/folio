@@ -17,23 +17,27 @@
     "test:template": "tsx scripts/verify-template.ts",
     "test:policy": "python3 scripts/check_repository.py",
     "verify": "pnpm run check && pnpm run test && pnpm run test:policy && pnpm run build",
-    "test:production": "tsx scripts/verify-template.ts"
+    "test:production": "tsx scripts/verify-template.ts",
+    "test:ui": "tsx scripts/check-record-editor-ui.ts"
   },
   "dependencies": {
     "@next/env": "16.4.6",
-    "drizzle-orm": "0.45.2",
+    "drizzle-orm": "0.45.4",
+    "email-addresses": "5.0.0",
+    "google-auth-library": "11.3.4",
     "next": "16.4.6",
-    "pg": "8.23.0",
-    "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
     "@types/pg": "8.23.1",
-    "@types/react": "19.2.18",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.2.7",
-    "drizzle-kit": "0.31.10",
-    "tsx": "4.20.6",
+    "drizzle-kit": "0.31.11",
+    "playwright": "1.61.1",
+    "tsx": "4.23.15",
     "typescript": "7.0.2"
   },
   "license": "MIT"
