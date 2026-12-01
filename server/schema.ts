@@ -140,7 +140,7 @@ export const crmListViews = pgTable('crm_list_views', {
   version: integer('version').notNull().default(1),
 }, t => [uniqueIndex('crm_list_view_name_unique').on(t.listId, t.name)]);
 
-// Installing a template enables fictional data only for newly created workspaces.
+// Installing a template enables the optional fictional-example choice at workspace creation.
 export const templateSettings = pgTable('crm_template_settings', {
   id: varchar('id', { length: 80 }).primaryKey(),
   enabled: boolean('enabled').notNull().default(true),
