@@ -446,5 +446,5 @@ dialog.at-block-modal{margin:auto}
 .folio-workspace .records-collection .at-collection-toolbar>div{flex-wrap:wrap;min-width:0;max-width:100%}
 .folio-workspace .records-collection .at-collection-toolbar>div:first-child{flex:1 1 120px}
 .folio-workspace .records-collection .at-collection-toolbar>div:last-child{flex:0 1 auto}
-.folio-workspace .records-collection .at-collection-toolbar button.at-block-button{position:static;width:auto;min-width:max-content;padding:0 10px;justify-content:center}
-.folio-workspace .records-collection .at-collection-toolbar button.at-block-button>span{position:static;width:auto;height:auto;overflow:visible;clip-path:none;white-space:nowrap}
+.folio-workspace .records-collection .at-collection-toolbar button.at-block-button.folio-labelled-action{position:static;width:auto;min-width:max-content;padding:0 10px;justify-content:center}
+.folio-workspace .records-collection .at-collection-toolbar button.at-block-button.folio-labelled-action>span{position:static;width:auto;height:auto;overflow:visible;clip-path:none;white-space:nowrap}
