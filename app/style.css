@@ -448,3 +448,12 @@ dialog.at-block-modal{margin:auto}
 .folio-workspace .records-collection .at-collection-toolbar>div:last-child{flex:0 1 auto}
 .folio-workspace .records-collection .at-collection-toolbar button.at-block-button.folio-labelled-action{position:static;width:auto;min-width:max-content;padding:0 10px;justify-content:center}
 .folio-workspace .records-collection .at-collection-toolbar button.at-block-button.folio-labelled-action>span{position:static;width:auto;height:auto;overflow:visible;clip-path:none;white-space:nowrap}
+
+/* Content buttons retain card/summary flow when composed from shared controls. */
+.folio-workspace .note-preview{display:grid;justify-content:stretch;justify-items:start;align-items:start;gap:10px;height:auto;white-space:normal;overflow-wrap:anywhere}
+.folio-workspace .note-preview>p{width:100%;margin:0;text-align:left}
+.folio-workspace .task-summary-title{display:block;height:auto;white-space:normal;overflow-wrap:anywhere;flex:1 1 0;min-width:0}
+.folio-workspace .task-summary-title>strong{display:block}
+.folio-workspace .task-summary>.muted,.folio-workspace .task-summary>.task-status{flex:none}
+.folio-workspace .home-task{height:auto;white-space:normal}
+.folio-workspace .home-task>span:nth-child(2){min-width:0;overflow-wrap:anywhere}

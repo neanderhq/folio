@@ -196,8 +196,20 @@ async function main() {
     const transfer=page.getByRole('dialog',{name:'Import / export CSV',exact:true});
     await transfer.getByLabel('CSV file',{exact:true}).waitFor();
     await capture('phone-csv-toolbar');await page.keyboard.press('Escape');
+    const noteBody='Fictional launch context: the colleague confirmed the next review and recorded a clear follow-up for the shared company.';
+    await request('post','/api/crm',{type:'note',targetType:'company',targetId:company.id,body:noteBody},201);
+    await page.reload();
+    const phoneNavigate=async(name:string)=>{await page.getByRole('button',{name:'Open navigation',exact:true}).click();await page.getByRole('dialog',{name:'Navigation',exact:true}).getByRole('button',{name,exact:true}).click();};
+    await phoneNavigate('Notes');
+    const noteCard=page.locator('.note-preview').filter({hasText:noteBody});
+    assert.equal(await noteCard.evaluate(card=>{const b=card.getBoundingClientRect(),parts=[...card.children].map(e=>e.getBoundingClientRect());return b.height>90&&parts.every(r=>r.left>=b.left&&r.right<=b.right)&&parts.every((r,i)=>i===0||r.top>=parts[i-1].bottom);}),true,'Phone note card content overlaps or escapes its card.');
+    await capture('phone-notes-index');await noteCard.focus();await page.keyboard.press('Enter');await page.getByRole('heading',{name:'Cedar UI Demo',exact:true}).waitFor();await page.keyboard.press('Escape');
+    await phoneNavigate('Tasks');
+    const summary=page.locator('.task-summary').filter({hasText:taskTitle}),title=summary.locator('.task-summary-title');
+    assert.equal(await summary.evaluate(row=>{const title=row.querySelector('.task-summary-title')!,strong=title.querySelector('strong')!.getBoundingClientRect(),context=title.querySelector('small')!.getBoundingClientRect(),b=title.getBoundingClientRect(),due=row.querySelector('.muted')!.getBoundingClientRect();return strong.bottom<=context.top&&b.right<=due.left&&strong.left>=b.left&&strong.right<=b.right&&context.right<=b.right;}),true,'Phone task title, context or due date overlap.');
+    await capture('phone-task-summary');await title.focus();await page.keyboard.press('Enter');await page.getByRole('dialog',{name:'Edit task',exact:true}).waitFor();await page.keyboard.press('Escape');
     assert.deepEqual(errors, []);
-    if (evidence) writeFileSync(join(evidence, 'record-editor-results.json'), JSON.stringify({ outcome: 'passed', checks: ['long account identity contained at 1440px and 1024px','workspace search forward/reverse Tab containment and Escape return','nested editor forward/reverse Tab containment','unique controls after repeated refresh','current-stage edit without rollback','saved/cancelled draft reopening','stale conflict preserves draft and shows saved values','explicit reviewed retry','keyboard tabs and persisted stage','phone validation correction and focus return','phone task deadline creation/edit/completion/reload','375px visible toolbar labels inside distinct hit targets and real CSV open'], viewport: { width: 375, height: 812 }, errors }, null, 2));
+    if (evidence) writeFileSync(join(evidence, 'record-editor-results.json'), JSON.stringify({ outcome: 'passed', checks: ['long account identity contained at 1440px and 1024px','workspace search forward/reverse Tab containment and Escape return','nested editor forward/reverse Tab containment','unique controls after repeated refresh','current-stage edit without rollback','saved/cancelled draft reopening','stale conflict preserves draft and shows saved values','explicit reviewed retry','keyboard tabs and persisted stage','phone validation correction and focus return','phone task deadline creation/edit/completion/reload','375px visible toolbar labels inside distinct hit targets and real CSV open','375px readable note card/task summary without overlap and keyboard record/editor open'], viewport: { width: 375, height: 812 }, errors }, null, 2));
     console.log('Rendered record editor passed: sidebar containment, search/nested modal Tab loops, refresh uniqueness, current values, cancelled drafts, stale conflict review, keyboard stage/tabs, 375px validation, dated task creation/edit/completion and persistence.');
   } catch (error) {
     await capture('failure');
