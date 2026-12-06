@@ -43,6 +43,6 @@ x-neander:
       source: user
       provider: null
   probes:
-    - path: /api/health
+    - path: /ready
       success_status_range: 2xx
   migration: nextjs-drizzle

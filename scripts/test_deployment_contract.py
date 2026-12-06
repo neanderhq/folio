@@ -25,7 +25,8 @@ class DeploymentExamplesTests(unittest.TestCase):
             self.assertIs(item['provider'], None)
             self.assertIs(item['required'], False)
         self.assertEqual(metadata['ingress']['root_probe'], '/api/health')
-        self.assertEqual(metadata['probes'][0]['path'], '/api/health')
+        self.assertEqual(metadata['ingress']['startup_probe'], '/ready')
+        self.assertEqual(metadata['probes'], [{'path': '/ready', 'success_status_range': '2xx'}])
         self.assertTrue((ROOT / '.neander/migrate.mjs').is_file())
         self.assertTrue(list((ROOT / 'drizzle').glob('*.sql')))
 
