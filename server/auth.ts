@@ -1,4 +1,5 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
 import { and, eq, gt } from 'drizzle-orm';
 import { getDb } from './db';
 import { memberships, sessions, users, workspaces } from './schema';
@@ -12,14 +13,43 @@ export function sameOrigin(request: Request) {
   const protocol = request.headers.get('x-forwarded-proto') || url.protocol.slice(0, -1);
   if (!origin || origin !== `${protocol}://${host}`) throw new AccessError('Invalid request origin.', 403);
 }
-export function passwordHash(password: string) {
-  const salt = randomBytes(16).toString('hex');
-  return `${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
+const publicAuthWindowMs = 60_000;
+const publicAuthLimit = 30;
+// Both public actions share one window per process, regardless of email or request headers.
+let publicAuthWindowEndsAt = 0;
+let publicAuthAttempts = 0;
+
+export function admitPublicAuth() {
+  const now = Date.now();
+  if (now >= publicAuthWindowEndsAt) {
+    publicAuthWindowEndsAt = now + publicAuthWindowMs;
+    publicAuthAttempts = 0;
+  }
+  if (publicAuthAttempts >= publicAuthLimit) throw new AccessError('Too many authentication requests. Try again shortly.', 429);
+  publicAuthAttempts++;
 }
-export function validPassword(password: string, stored: string) {
+
+const scryptAsync = promisify(scrypt);
+let activePasswordHashes = 0;
+
+async function derivePassword(password: string, salt: string) {
+  if (activePasswordHashes >= 2) throw new AccessError('Too many authentication requests. Try again shortly.', 429);
+  activePasswordHashes++;
+  try {
+    return await scryptAsync(password, salt, 64);
+  } finally {
+    activePasswordHashes--;
+  }
+}
+
+export async function passwordHash(password: string) {
+  const salt = randomBytes(16).toString('hex');
+  return `${salt}:${(await derivePassword(password, salt)).toString('hex')}`;
+}
+export async function validPassword(password: string, stored: string) {
   const [salt, expected] = stored.split(':');
   if (!salt || !expected || expected.length !== 128) return false;
-  const actual = scryptSync(password, salt, 64);
+  const actual = await derivePassword(password, salt);
   return timingSafeEqual(actual, Buffer.from(expected, 'hex'));
 }
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
