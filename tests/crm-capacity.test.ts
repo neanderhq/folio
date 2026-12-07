@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { eq } from 'drizzle-orm';
+import { setTimeout as delay } from 'node:timers/promises';
+import { eq, sql } from 'drizzle-orm';
 import { GET, POST } from '../app/api/crm/route';
 import { newSession, passwordHash, sessionCookie } from '../server/auth';
 import { getDb } from '../server/db';
@@ -34,7 +35,35 @@ test('concurrent creates preserve the company collection limit and CRM read', as
       headers: { ...headers, 'content-type': 'application/json' },
       body: JSON.stringify({ type: 'company', name }),
     }));
-    const results = await Promise.all([create('Cedar Studio'), create('Alder Studio')]);
+    let creates = Promise.allSettled<Response>([]);
+    await db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${workspace.id}), 73921)`);
+      creates = Promise.allSettled([create('Cedar Studio'), create('Alder Studio')]);
+
+      const deadline = performance.now() + 5_000;
+      while (true) {
+        const { rows: [row] } = await tx.execute<{ waiting: number }>(sql`
+          select count(*)::int as waiting
+          from pg_catalog.pg_locks
+          where locktype = 'advisory'
+            and database = (select oid from pg_catalog.pg_database where datname = current_database())
+            and classid = hashtext(${workspace.id})::oid
+            and objid = 73921::oid
+            and objsubid = 2
+            and not granted
+        `);
+        if (row.waiting === 2) break;
+        assert.ok(performance.now() < deadline, 'Both creates must wait on the workspace lock before it is released.');
+        await delay(20);
+      }
+    }).catch(async error => {
+      await creates;
+      throw error;
+    });
+    const results = (await creates).map(result => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
     assert.deepEqual(results.map(result => result.status).sort(), [201, 409]);
     const read = await GET(new Request(url, { headers }));
     assert.equal(read.status, 200);
