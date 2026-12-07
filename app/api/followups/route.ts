@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { getDb } from '../../../server/db';
+import { readBodyText } from '../../../server/request-body';
 import { deals, followupExecutions, followupRules, memberships, users } from '../../../server/schema';
 import { followupLock, ruleInput, writableAssignee } from '../../../server/followups';
 export const dynamic = 'force-dynamic';
@@ -18,7 +19,7 @@ export async function GET(request: Request) { try {
 export async function POST(request: Request) { try {
   sameOrigin(request); const { workspaceId, role, user } = await workspaceAccess(request, true);
   if (role !== 'Admin') throw new AccessError('Only Admins manage follow-up rules.', 403);
-  const raw = await request.text(); if (raw.length > 4096) throw new AccessError('Rule is too large.', 413);
+  const raw = await readBodyText(request, 4096, () => new AccessError('Rule is too large.', 413));
   let b: Record<string, unknown>; try { b = JSON.parse(raw); } catch { throw new AccessError('Provide a valid rule.', 400); }
   if (!b || typeof b !== 'object') throw new AccessError('Provide a valid rule.', 400);
   const input = ruleInput(b), db = getDb();

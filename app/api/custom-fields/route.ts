@@ -5,6 +5,7 @@ import { customFields, customValues } from '../../../server/schema';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { CustomFieldError, customLock, customRecordTable, kindOf, objectType, optionsOf, saveCustomValues } from '../../../server/custom-fields';
 import { activeRecordIds } from '../../../server/record-lifecycle';
+import { readBodyText } from '../../../server/request-body';
 
 export const dynamic = 'force-dynamic';
 function fail(error: unknown) {
@@ -14,8 +15,7 @@ function fail(error: unknown) {
   return NextResponse.json({ error: 'Custom fields are unavailable. Try again.' }, { status: 503 });
 }
 async function bodyOf(request: Request) {
-  const body = await request.text();
-  if (body.length > 16_384) throw new CustomFieldError('Form is too large.', 413);
+  const body = await readBodyText(request, 16_384, () => new CustomFieldError('Form is too large.', 413));
   try { const parsed: unknown = JSON.parse(body); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>; } catch { /* handled below */ }
   throw new CustomFieldError('Provide a valid JSON form.');
 }

@@ -7,6 +7,7 @@ import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { CustomFieldError, customLock, saveCustomValues } from '../../../server/custom-fields';
 import { runFollowups } from '../../../server/followups';
 import { activeRecordIds } from '../../../server/record-lifecycle';
+import { readBodyText } from '../../../server/request-body';
 
 export const dynamic = 'force-dynamic';
 type Target = 'company' | 'person' | 'deal';
@@ -42,21 +43,9 @@ function lostReason(value: unknown, selectedStage: string) { return selectedStag
 function targetType(value: unknown): Target { if (value !== 'company' && value !== 'person' && value !== 'deal') throw new InputError('Choose a company, person, or deal.'); return value; }
 async function exists(type: Target, targetId: number, workspaceId: string) { const rows = await getDb().select({ id: tableFor(type).id }).from(tableFor(type)).where(and(eq(tableFor(type).id, targetId), eq(tableFor(type).workspaceId, workspaceId), isNull(tableFor(type).deletedAt))).limit(1); if (!rows.length) throw new InputError('The linked record was not found.', 404); }
 async function bodyOf(request: Request) {
-  const length = Number(request.headers.get('content-length'));
-  if (length > MAX_BODY_BYTES) throw new InputError('Form is too large (16 KiB maximum).', 413);
-  if (!request.body) throw new InputError('Provide a valid JSON form.');
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BODY_BYTES) { await reader.cancel().catch(() => {}); throw new InputError('Form is too large (16 KiB maximum).', 413); }
-    chunks.push(value);
-  }
+  const text = await readBodyText(request, MAX_BODY_BYTES, () => new InputError('Form is too large (16 KiB maximum).', 413), { ignoreBOM: true });
   try {
-    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
     return parsed as Record<string, unknown>;
   } catch { throw new InputError('Provide a valid JSON form.'); }
