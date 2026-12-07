@@ -48,6 +48,10 @@ test('auth enforces the request byte limit before using the database or hashing'
   assert.equal(oversized.byteLength, 4097);
   assert.equal((exactText + ' ').length, 4096);
 
+  const justOver = streamedRequest([oversized.subarray(0, splitAt), oversized.subarray(splitAt)]);
+  assert.equal(justOver.request.headers.has('content-length'), false);
+  assert.equal((await POST(justOver.request)).status, 413);
+
   const over = streamedRequest([oversized.subarray(0, splitAt), oversized.subarray(splitAt), encoder.encode(' ')]);
   assert.equal(over.request.headers.has('content-length'), false);
   assert.equal((await POST(over.request)).status, 413);
@@ -64,4 +68,12 @@ test('auth enforces the request byte limit before using the database or hashing'
   assert.deepEqual(await response.json(), { ok: true });
   assert.equal(boundary.cancelled, false);
   assert.equal(getDb.mock.callCount(), 1);
+});
+
+test('request body reader preserves a UTF-8 character split across chunks', async () => {
+  const { readBodyText } = require('../server/request-body.ts');
+  const bytes = encoder.encode('é');
+  const { request } = streamedRequest([bytes.subarray(0, 1), bytes.subarray(1)]);
+  const text = await readBodyText(request, bytes.byteLength, () => new Error('Body exceeded its byte limit'));
+  assert.equal(text, 'é');
 });
