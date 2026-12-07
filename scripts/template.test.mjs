@@ -6,7 +6,7 @@ const require = createRequire(import.meta.url);
 const origin = 'https://folio.example.test';
 const encoder = new TextEncoder();
 
-function streamedRequest(chunks) {
+function streamedRequest(chunks, { path = '/api/auth', method = 'POST', contentLength } = {}) {
   let pulls = 0;
   let cancelled = false;
   const body = new ReadableStream({
@@ -17,28 +17,30 @@ function streamedRequest(chunks) {
     },
     cancel() { cancelled = true; },
   }, { highWaterMark: 0 });
-  const request = new Request(new URL('/api/auth', origin), {
-    method: 'POST',
-    headers: { origin, 'content-type': 'application/json' },
+  const headers = new Headers({ origin, 'content-type': 'application/json' });
+  if (contentLength !== undefined) headers.set('content-length', String(contentLength));
+  const request = new Request(new URL(path, origin), {
+    method,
+    headers,
     body,
     duplex: 'half',
   });
   return { request, get pulls() { return pulls; }, get cancelled() { return cancelled; } };
 }
 
+function stubModule(t, path, stubs) {
+  const original = require(path);
+  const entry = require.cache[require.resolve(path)];
+  entry.exports = { ...original, ...stubs };
+  t.after(() => { entry.exports = original; });
+}
+
 test('auth enforces the request byte limit before using the database or hashing', async t => {
   const getDb = t.mock.fn();
   const passwordHash = t.mock.fn();
   const validPassword = t.mock.fn();
-  for (const [path, stubs] of [
-    ['../server/db.ts', { getDb }],
-    ['../server/auth.ts', { passwordHash, validPassword }],
-  ]) {
-    const original = require(path);
-    const entry = require.cache[require.resolve(path)];
-    entry.exports = { ...original, ...stubs };
-    t.after(() => { entry.exports = original; });
-  }
+  stubModule(t, '../server/db.ts', { getDb });
+  stubModule(t, '../server/auth.ts', { passwordHash, validPassword });
   const { POST } = require('../app/api/auth/route.ts');
 
   const json = JSON.stringify({ action: 'logout', label: 'é' });
@@ -61,6 +63,22 @@ test('auth enforces the request byte limit before using the database or hashing'
   assert.equal(passwordHash.mock.callCount(), 0);
   assert.equal(validPassword.mock.callCount(), 0);
 
+  for (const action of ['register', 'login']) {
+    const credentials = encoder.encode(JSON.stringify({
+      action,
+      email: 'user@example.test',
+      password: 'test-only-password',
+      workspaceName: 'Test workspace',
+    }));
+    const padding = encoder.encode(' '.repeat(4097 - credentials.byteLength));
+    const { request } = streamedRequest([credentials, padding]);
+    assert.equal(request.headers.has('content-length'), false, action);
+    assert.equal((await POST(request)).status, 413, action);
+    assert.equal(getDb.mock.callCount(), 0, action);
+    assert.equal(passwordHash.mock.callCount(), 0, action);
+    assert.equal(validPassword.mock.callCount(), 0, action);
+  }
+
   const exact = encoder.encode(exactText);
   const boundary = streamedRequest([exact.subarray(0, splitAt), exact.subarray(splitAt)]);
   const response = await POST(boundary.request);
@@ -76,4 +94,35 @@ test('request body reader preserves a UTF-8 character split across chunks', asyn
   const { request } = streamedRequest([bytes.subarray(0, 1), bytes.subarray(1)]);
   const text = await readBodyText(request, bytes.byteLength, () => new Error('Body exceeded its byte limit'));
   assert.equal(text, 'é');
+});
+
+test('request body reader cancels an oversized declared length before pulling', async () => {
+  const { readBodyText } = require('../server/request-body.ts');
+  const stream = streamedRequest([encoder.encode('{}')], { contentLength: 3 });
+  const tooLarge = new Error('Body exceeded its byte limit');
+
+  await assert.rejects(readBodyText(stream.request, 2, () => tooLarge), error => error === tooLarge);
+  assert.equal(stream.pulls, 0);
+  assert.equal(stream.cancelled, true);
+});
+
+test('productivity rejects oversized and malformed bodies before updating notifications', async t => {
+  const update = t.mock.fn();
+  const getDb = t.mock.fn(() => ({ update }));
+  const workspaceAccess = t.mock.fn(async () => ({ workspaceId: 'workspace', user: { id: 'user' } }));
+  stubModule(t, '../server/db.ts', { getDb });
+  stubModule(t, '../server/auth.ts', { workspaceAccess });
+  const { PATCH } = require('../app/api/productivity/route.ts');
+  const options = { path: '/api/productivity', method: 'PATCH' };
+
+  const oversized = streamedRequest([encoder.encode('{"id":1}'), encoder.encode(' '.repeat(1024))], options);
+  assert.equal(oversized.request.headers.has('content-length'), false);
+  assert.equal((await PATCH(oversized.request)).status, 413);
+
+  const malformed = streamedRequest([encoder.encode('{"id":1')], options);
+  const response = await PATCH(malformed.request);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'Provide a valid request.' });
+  assert.equal(getDb.mock.callCount(), 0);
+  assert.equal(update.mock.callCount(), 0);
 });
