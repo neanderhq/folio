@@ -14,9 +14,9 @@ const emailOf=(v:unknown)=>{if(typeof v!=='string'||v.length>254||!/^[^\s@]+@[^\
 const nameOf=(v:unknown)=>{if(typeof v!=='string'||!v.trim()||v.trim().length>120)throw new AccessError('Enter a workspace name.',400);return v.trim()};
 export async function GET(request:Request){try{const user=await currentUser(request);const rows=await getDb().select({id:workspaces.id,name:workspaces.name,role:memberships.role}).from(memberships).innerJoin(workspaces,eq(workspaces.id,memberships.workspaceId)).where(eq(memberships.userId,user.id));return json({user,workspaces:rows})}catch(e){return fail(e)}}
 export async function POST(request:Request){try{
- sameOrigin(request);const b=await form(request),db=getDb();
+ sameOrigin(request);const b=await form(request);
  if(b.action==='session'){
-  const identity=await verifiedIdentity(b.idToken),email=emailOf(identity.email);
+  const identity=await verifiedIdentity(b.idToken),email=emailOf(identity.email),db=getDb();
   const user=await db.transaction(async tx=>{
    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${identity.uid}))`);
    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${email}))`);
@@ -32,12 +32,12 @@ export async function POST(request:Request){try{
  }
  if(b.action==='logout'){await signOut(request);const response=json({ok:true});response.headers.set('Set-Cookie',sessionCookie(request,'',true));return response}
  if(b.action==='createWorkspace'){
-  const user=await currentUser(request),name=nameOf(b.name);if(b.examples!==undefined&&typeof b.examples!=='boolean')throw new AccessError('Choose whether to include fictional examples.',400);
+  const user=await currentUser(request),name=nameOf(b.name),db=getDb();if(b.examples!==undefined&&typeof b.examples!=='boolean')throw new AccessError('Choose whether to include fictional examples.',400);
   const workspace=await db.transaction(async tx=>{const [w]=await tx.insert(workspaces).values({name}).returning();await tx.insert(memberships).values({userId:user.id,workspaceId:w.id,role:'Admin'});if(b.examples===true)await seedNewWorkspace(tx,w.id,user.id);return w});return json({workspace},201);
  }
  if(b.action==='setMember'){
   const access=await workspaceAccess(request);if(access.role!=='Admin')throw new AccessError('Only admins can manage members.',403);const email=emailOf(b.email);if(!['Admin','Member','Viewer'].includes(String(b.role)))throw new AccessError('Choose a valid role.',400);
-  await db.transaction(async tx=>{
+  await getDb().transaction(async tx=>{
    await tx.execute(sql`select id from crm_workspaces where id=${access.workspaceId} for update`);
    const [target]=await tx.select({id:users.id,role:memberships.role}).from(users).innerJoin(memberships,and(eq(users.id,memberships.userId),eq(memberships.workspaceId,access.workspaceId))).where(eq(users.email,email)).limit(1);
    if(!target)throw new AccessError('Invite this colleague before changing their role.',404);

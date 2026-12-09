@@ -64,6 +64,22 @@ async function main() {
     };
     const records = async (account: Account) => await (await request('/api/crm', account)).json() as Records;
     start(); await ready();
+    const oversized = new TextEncoder().encode(JSON.stringify({ action: 'session', idToken: 'fixture', extra: ' '.repeat(24_000) }));
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(oversized.subarray(0, 12_000));
+        stream.enqueue(oversized.subarray(12_000));
+        stream.close();
+      },
+    });
+    const signInRequest = {
+      method: 'POST', body, duplex: 'half' as const, signal: AbortSignal.timeout(8_000),
+      headers: { origin: origin.origin, 'content-type': 'application/json' },
+    };
+    const tooLarge = await fetch(new URL('/api/auth', origin), signInRequest);
+    assert.equal(tooLarge.status, 413, 'The built image rejects oversized streamed sign-in forms');
+    assert.deepEqual(await tooLarge.json(), { error: 'Form too large.' });
+    await request('/api/health');
     await runFile('python3', ['scripts/test_entrypoint.py'], { stdio: 'inherit', env: { ...process.env, ...(emulated ? { DOCKER_DEFAULT_PLATFORM: 'linux/amd64', NEANDER_TEMPLATE_EMULATED: '1' } : {}) } });
     await runFile('python3', ['scripts/smoke.py', origin.origin], { stdio: 'inherit' });
     if(process.env.NEANDER_TEMPLATE_BROWSER_TESTS==='1')await runFile('node',['--import','tsx','scripts/check-email-quality.ts'],{stdio:'inherit',timeout:180000,env:{...process.env}});
