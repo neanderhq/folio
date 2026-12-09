@@ -1,10 +1,11 @@
 import type { ListViewConfig } from '../shared/lists';
 import { pgTable, serial, varchar, text, integer, timestamp, date, boolean, index, uuid, primaryKey, jsonb, uniqueIndex } from 'drizzle-orm/pg-core';
 
-export const users = pgTable('crm_users', { id: uuid('id').defaultRandom().primaryKey(), email: varchar('email', { length: 254 }).notNull().unique(), passwordHash: text('password_hash').notNull(), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull() });
+export const users = pgTable('crm_users', { id: uuid('id').defaultRandom().primaryKey(), email: varchar('email', { length: 254 }).notNull().unique(), passwordHash: text('password_hash'), providerUid: varchar('provider_uid', {length:128}).unique(), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull() });
 export const workspaces = pgTable('crm_workspaces', { id: uuid('id').defaultRandom().primaryKey(), name: varchar('name', { length: 120 }).notNull(), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull() });
 export const memberships = pgTable('crm_memberships', { workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id), userId: uuid('user_id').notNull().references(() => users.id), role: varchar('role', { length: 10 }).notNull() }, t => [primaryKey({ columns: [t.workspaceId, t.userId] })]);
-export const sessions = pgTable('crm_sessions', { id: uuid('id').defaultRandom().primaryKey(), userId: uuid('user_id').notNull().references(() => users.id), tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull() });
+export const invitations = pgTable('crm_invitations', {id:uuid('id').defaultRandom().primaryKey(),workspaceId:uuid('workspace_id').notNull().references(()=>workspaces.id,{onDelete:'cascade'}),inviterId:uuid('inviter_id').notNull().references(()=>users.id),email:varchar('email',{length:254}).notNull(),role:varchar('role',{length:10}).notNull(),tokenHash:varchar('token_hash',{length:64}).notNull().unique(),expiresAt:timestamp('expires_at',{withTimezone:true}).notNull(),acceptedBy:uuid('accepted_by').references(()=>users.id),acceptedAt:timestamp('accepted_at',{withTimezone:true}),revokedAt:timestamp('revoked_at',{withTimezone:true}),delivery:varchar('delivery',{length:20}).notNull().default('pending'),messageId:text('message_id'),createdAt:timestamp('created_at',{withTimezone:true}).defaultNow().notNull()});
+export const sessions = pgTable('crm_sessions', { authTime:integer('auth_time'), id: uuid('id').defaultRandom().primaryKey(), userId: uuid('user_id').notNull().references(() => users.id), tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull() });
 export const loginAttempts = pgTable('crm_login_attempts', { email: varchar('email', { length: 254 }).primaryKey(), attempts: integer('attempts').notNull().default(0), windowStartedAt: timestamp('window_started_at', { withTimezone: true }).defaultNow().notNull() });
 
 export const companies = pgTable('companies', {
@@ -139,7 +140,7 @@ export const crmListViews = pgTable('crm_list_views', {
   version: integer('version').notNull().default(1),
 }, t => [uniqueIndex('crm_list_view_name_unique').on(t.listId, t.name)]);
 
-// Installing a template enables fictional data only for newly created workspaces.
+// Installing a template enables the optional fictional-example choice at workspace creation.
 export const templateSettings = pgTable('crm_template_settings', {
   id: varchar('id', { length: 80 }).primaryKey(),
   enabled: boolean('enabled').notNull().default(true),
@@ -180,3 +181,9 @@ export const mailMessages = pgTable('crm_mail_messages', {
 export const mailStates = pgTable('crm_mail_states', {
  hash: varchar('hash',{length:64}).primaryKey(), workspaceId: uuid('workspace_id').notNull().references(()=>workspaces.id), userId: uuid('user_id').notNull().references(()=>users.id), sessionHash: varchar('session_hash',{length:64}).notNull(), verifier: text('verifier').notNull(), expiresAt: timestamp('expires_at',{withTimezone:true}).notNull(), claimed: boolean('claimed').notNull().default(false),
 },t=>[index('crm_mail_states_owner_idx').on(t.workspaceId,t.userId)]);
+
+export const accountEmailLimits = pgTable('crm_account_email_limits', {
+ key: varchar('key',{length:64}).primaryKey(),
+ windowStartedAt: timestamp('window_started_at',{withTimezone:true}).notNull().defaultNow(),
+ attempts: integer('attempts').notNull().default(1),
+});

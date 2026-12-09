@@ -1,3 +1,4 @@
+import { AccessError } from './access-error';
 import { and, eq, sql } from 'drizzle-orm';
 import type { getDb } from './db';
 import { companies, customFields, dealStageEvents, deals, notes, people, tasks, templateSettings, workspaceSeeds, workspaces } from './schema';
@@ -12,7 +13,8 @@ const examples = [
 
 export async function seedNewWorkspace(tx: Transaction, workspaceId: string, ownerId: string) {
   const [setting] = await tx.select().from(templateSettings).where(eq(templateSettings.id, DEMO_VERSION)).limit(1);
-  if (setting?.enabled) await seedDemoWorkspace(tx, workspaceId, ownerId);
+  if (setting?.enabled === false) throw new AccessError('Fictional examples are disabled in this app. Uncheck examples to create an empty workspace.',409);
+  await seedDemoWorkspace(tx, workspaceId, ownerId);
 }
 
 /** Call within the workspace transaction. A stable receipt survives record edits/deletions. */

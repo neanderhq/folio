@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { Client } from 'pg';
-import { POST as authPost, GET as authGet } from '../app/api/auth/route';
+import { POST as authPost, GET as authGet } from './support/auth-fixture';
 import { POST as crmPost, PATCH as crmPatch } from '../app/api/crm/route';
 import { GET as reportsGet } from '../app/api/reports/route';
 import { GET as historyGet } from '../app/api/deals/history/route';
@@ -8,7 +8,7 @@ import { currentReport } from '../server/reports';
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
 const client = new Client({ connectionString: process.env.DATABASE_URL });
-const origin = 'http://localhost';
+const origin = process.env.FOLIO_APP_URL || 'http://localhost';
 const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const users: string[] = [], workspaces: string[] = [];
 async function call(handler: (r: Request) => Promise<Response>, path: string, method: string, body?: object, cookie = '', workspaceId = '', query = '') {
