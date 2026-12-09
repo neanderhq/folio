@@ -178,8 +178,8 @@ p{line-height:1.6}
 .list-layout{display:grid;grid-template-columns:215px minmax(0,1fr);gap:20px;min-width:0}
 .list-layout>aside{align-self:start;padding:14px}
 .list-layout>div{min-width:0}
-.list-picker{width:100%;text-align:left;display:grid;gap:4px;padding:8px;background:none;border:0;border-radius:5px;font-size:12px}
-.list-picker small{font-size:10px;color:#9898a1}
+.list-picker{height:auto;white-space:normal;width:100%;text-align:left;display:grid;gap:4px;padding:8px;background:none;border:0;border-radius:5px;font-size:12px}
+.list-picker small{font-size:10px;color:var(--at-muted,#6c6d72)}
 .list-picker.selected{background:#f0f0f3}
 .list-layout aside form{display:grid;gap:12px;border-top:1px solid var(--border);margin-top:18px;padding-top:12px}
 .list-layout h3{margin:5px 0}
