@@ -69,6 +69,7 @@ async function main() {
     if(process.env.NEANDER_TEMPLATE_BROWSER_TESTS==='1')await runFile('node',['--import','tsx','scripts/check-email-quality.ts'],{stdio:'inherit',timeout:180000,env:{...process.env}});
     if(process.env.NEANDER_TEMPLATE_BROWSER_TESTS==='1')await runFile('node',['--import','tsx','scripts/check-company-entry-ui.ts'],{stdio:'inherit',timeout:180000,env:{...process.env,NEANDER_TEMPLATE_UI_ORIGIN:origin.origin}});
     if(process.env.NEANDER_TEMPLATE_BROWSER_TESTS==='1')await runFile('node',['--import','tsx','scripts/check-account-action-ui.ts'],{stdio:'inherit',timeout:180000,env:{...process.env,NEANDER_TEMPLATE_UI_ORIGIN:origin.origin}});
+    if(process.env.NEANDER_TEMPLATE_BROWSER_TESTS==='1')await runFile('node',['--import','tsx','scripts/check-core-ui.ts'],{stdio:'inherit',timeout:180000,env:{...process.env,NEANDER_TEMPLATE_UI_ORIGIN:origin.origin}});
     if (process.env.NEANDER_TEMPLATE_BROWSER_TESTS === '1') {
       await runFile('node', ['--import', 'tsx', 'scripts/check-record-editor-ui.ts'], {
         stdio: 'inherit', timeout: 180_000,
