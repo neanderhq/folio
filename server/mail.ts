@@ -10,6 +10,7 @@ type Actor=Awaited<ReturnType<typeof workspaceAccess>>;
 type Tx=Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
 type Connection=typeof mailConnections.$inferSelect;
 export type CapturedMail={subject:string;body:string;participants:string[];sentAt:string|null;personIds:number[];companyIds:number[]};
+type ParsedMail = Omit<CapturedMail,'sentAt'|'personIds'|'companyIds'> & {internalDate:number};
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 const owner=(a:Actor)=>and(eq(mailConnections.workspaceId,a.workspaceId),eq(mailConnections.userId,a.user.id));
 const stateOwner=(a:Actor)=>and(eq(mailStates.workspaceId,a.workspaceId),eq(mailStates.userId,a.user.id));
@@ -25,7 +26,7 @@ async function withMailLease<T>(
   a: Actor,
   action: 'sync' | 'labels',
   version: unknown,
-  run: (c: Connection, commit: (write: (tx: Tx) => Promise<T>) => Promise<T>) => Promise<T>,
+  run: (c: Connection, check: () => Promise<void>, commit: (write: (tx: Tx) => Promise<T>) => Promise<T>) => Promise<T>,
 ) {
   const db = getDb();
   const { c, lease, expiresAt } = await db.transaction(async tx => {
@@ -43,14 +44,17 @@ async function withMailLease<T>(
     await tx.update(mailConnections).set({tokens:lease}).where(eq(mailConnections.id,c.id));
     return {c:{...c,tokens},lease,expiresAt};
   });
+  const validate = async (tx: Tx) => {
+    await writer(tx,a);
+    const current = await connection(tx,a);
+    if(current.id !== c.id || current.version !== c.version) throw settingsChanged();
+    if(current.tokens !== lease || Date.now() >= expiresAt) {
+      throw new AccessError('Email capture is no longer current. Retry the request.',409);
+    }
+  };
   try {
-    return await run(c, write => db.transaction(async tx => {
-      await writer(tx,a);
-      const current = await connection(tx,a);
-      if(current.id !== c.id || current.version !== c.version) throw settingsChanged();
-      if(current.tokens !== lease || Date.now() >= expiresAt) {
-        throw new AccessError('Email capture is no longer current. Retry the request.',409);
-      }
+    return await run(c, () => db.transaction(validate), write => db.transaction(async tx => {
+      await validate(tx);
       return write(tx);
     }));
   } catch (error) {
@@ -76,18 +80,38 @@ export async function finishMail(request:Request){const c=requireMailConfig(),u=
  }finally{await db.delete(mailStates).where(eq(mailStates.hash,s.hash));}
 }
 export async function disconnectMail(a:Actor){const config=mailConfig();const token=await getDb().transaction(async tx=>{await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${a.workspaceId+':'+a.user.id}), 55119)`);await tx.delete(mailStates).where(stateOwner(a));const [c]=await tx.delete(mailConnections).where(owner(a)).returning({tokens:mailConnections.tokens});return c?.tokens;});let revoked=false;if(token&&config){try{revoked=await revoke(config,unseal<Credentials>(savedTokens(token),config));}catch{ /* Local deletion is already final. */ }}return {deleted:true,remoteRevoked:revoked,message:revoked?'Local capture and Google grant were deleted.':'Local capture was deleted. Remove Folio’s grant in your Google account settings if it remains there.'};}
-function parseMessage(message:GmailMessage,c:Connection,records:{id:number;email:string|null;companyId:number}[]):CapturedMail|null {
+function parseMessage(message:GmailMessage,c:Connection):ParsedMail|null {
  if(!message.labelIds?.includes(c.labelId!)||message.labelIds.some(l=>l==='SPAM'||l==='TRASH'))return null;
  const headers=message.payload?.headers||[];const participants=new Set<string>();for(const h of headers.filter(h=>['from','to','cc','bcc'].includes(h.name.toLowerCase()))){const parsed=addresses.parseAddressList(h.value);if(!parsed)return null;for(const item of parsed)for(const m of item.type==='group'?item.addresses:[item])participants.add(m.address.toLowerCase());}
- const matched:typeof records=[];for(const email of participants){if(email===c.mailbox)continue;const found=records.filter(p=>p.email?.toLowerCase()===email);if(found.length>1)return null;if(found.length===1)matched.push(found[0]);}if(!matched.length)return null;
  const chunks:string[]=[];let size=0;let unsupported=false;const visit=(part:GmailMessage['payload'],depth=0)=>{if(!part||depth>10)return;if(part.mimeType==='text/plain'&&!part.filename&&part.body?.data){if(part.body.data.length>90000){size=100000;return;}const contentType=part.headers?.find(h=>h.name.toLowerCase()==='content-type')?.value||'';const charset=/charset=["']?([^;\s"']+)/i.exec(contentType)?.[1];if(charset&&!['utf-8','us-ascii'].includes(charset.toLowerCase())){unsupported=true;return;}try{const text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.from(part.body.data,'base64url'));size+=Buffer.byteLength(text);chunks.push(text);}catch{unsupported=true;}}for(const child of part.parts||[])visit(child,depth+1);};visit(message.payload);if(unsupported||!chunks.length||size>65536||participants.size>100)return null;
- const date=Number(message.internalDate);return {subject:(headers.find(h=>h.name.toLowerCase()==='subject')?.value||'(No subject)').slice(0,1000),body:chunks.join('\n'),participants:[...participants],sentAt:Number.isFinite(date)&&date>0?new Date(date).toISOString():null,personIds:[...new Set(matched.map(p=>p.id))],companyIds:[...new Set(matched.map(p=>p.companyId))]};
+ return {subject:(headers.find(h=>h.name.toLowerCase()==='subject')?.value||'(No subject)').slice(0,1000),body:chunks.join('\n'),participants:[...participants],internalDate:Number(message.internalDate)};
+}
+function linkMessage(
+  {internalDate,...message}: ParsedMail,
+  c: Connection,
+  records: {id:number;email:string|null;companyId:number}[],
+): CapturedMail | null {
+  const matched: typeof records = [];
+  for(const email of message.participants) {
+    if(email === c.mailbox) continue;
+    const found = records.filter(p => p.email?.toLowerCase() === email);
+    if(found.length > 1) return null;
+    if(found.length === 1) matched.push(found[0]);
+  }
+  if(!matched.length) return null;
+  return {
+    ...message,
+    sentAt:Number.isFinite(internalDate)&&internalDate>0?new Date(internalDate).toISOString():null,
+    personIds:[...new Set(matched.map(p=>p.id))],
+    companyIds:[...new Set(matched.map(p=>p.companyId))],
+  };
 }
 export async function changeMail(a:Actor,b:Record<string,unknown>){
  const config=requireMailConfig();
  if(b.action==='labels'){
-   return withMailLease<{message:string}>(a,'labels',b.version,async (c,commit) => {
+   return withMailLease<{message:string}>(a,'labels',b.version,async (c,check,commit) => {
      const tokens=await freshTokens(config,unseal<Credentials>(c.tokens,config));
+     await check();
      const catalog=await labels(config,tokens);
      return commit(async tx => {
        await tx.update(mailConnections).set({labels:catalog,tokens:seal(tokens,config),version:c.version+1}).where(eq(mailConnections.id,c.id));
@@ -106,13 +130,13 @@ type SyncResult = {ok:true;message:string} | {ok:false;error:string;status:numbe
 
 export async function syncMail(a:Actor): Promise<SyncResult> {
   const config = requireMailConfig();
-  return withMailLease<SyncResult>(a,'sync',undefined,async (c,commit) => {
+  return withMailLease<SyncResult>(a,'sync',undefined,async (c,check,commit) => {
     const labelId = c.labelId!;
     const generation = c.generation || randomUUID();
     const scanned = c.generation ? c.scanned : 0;
     const imported = c.generation ? c.imported : 0;
     const skipped = c.generation ? c.skipped : 0;
-    const messages: GmailMessage[] = [];
+    const messages: {providerId:string;payload:ParsedMail}[] = [];
     let saved = c.tokens;
     const saveError = async (tx: Tx, error: unknown): Promise<SyncResult> => {
       const safe = providerError(error);
@@ -125,8 +149,10 @@ export async function syncMail(a:Actor): Promise<SyncResult> {
     try {
       const tokens = await freshTokens(config,unseal<Credentials>(c.tokens,config));
       saved = seal(tokens,config);
+      await check();
       catalog = await labels(config,tokens);
       if(!catalog.some(l=>l.id===labelId)) throw new MailProviderError(404);
+      await check();
       const page = await gmail<{messages?:{id:string}[];nextPageToken?:string}>(config,tokens,'/messages',{labelIds:labelId,maxResults:'20',includeSpamTrash:'false',...(c.cursor?{pageToken:c.cursor}:{})});
       const items = page.messages || [];
       count = items.length;
@@ -134,6 +160,7 @@ export async function syncMail(a:Actor): Promise<SyncResult> {
       if(count>20 || items.some(m=>typeof m.id!=='string'||!/^[\w-]{1,200}$/.test(m.id))) throw new MailProviderError(503);
       if(scanned+count>500) throw new AccessError('This sync exceeds 500 messages. Narrow the selected label, restart progress, then retry.',409);
       for(const item of items) {
+        await check();
         let message: GmailMessage;
         try {
           message = await gmail<GmailMessage>(config,tokens,'/messages/'+encodeURIComponent(item.id),{format:'full'});
@@ -142,7 +169,8 @@ export async function syncMail(a:Actor): Promise<SyncResult> {
           throw e;
         }
         if(message.id!==item.id) throw new MailProviderError(503);
-        messages.push(message);
+        const payload = parseMessage(message,c);
+        if(payload) messages.push({providerId:message.id,payload});
       }
     } catch (e) {
       // Keep the last admitted page and cursor when a provider read fails.
@@ -153,8 +181,8 @@ export async function syncMail(a:Actor): Promise<SyncResult> {
       let admitted: {providerId:string;payload:string}[];
       try {
         admitted = messages.flatMap(message => {
-          const payload = parseMessage(message,c,records);
-          return payload ? [{providerId:message.id,payload:seal(payload,config)}] : [];
+          const payload = linkMessage(message.payload,c,records);
+          return payload ? [{providerId:message.providerId,payload:seal(payload,config)}] : [];
         });
       } catch (e) {
         return saveError(tx,e);

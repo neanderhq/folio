@@ -8,7 +8,7 @@ import { DELETE, GET, POST } from '../app/api/mail/route';
 import { newSession } from '../server/auth';
 import { getDb } from '../server/db';
 import { requireMailConfig, seal } from '../server/mail-provider';
-import { mailConnections, mailMessages, memberships, sessions, users, workspaces } from '../server/schema';
+import { companies, mailConnections, mailMessages, memberships, people, sessions, users, workspaces } from '../server/schema';
 
 function promptly<T>(result: Promise<T>): Promise<T> {
   return new Promise((resolve,reject) => {
@@ -40,15 +40,20 @@ test('mail operations release the database while waiting for the provider', asyn
     });
   }
 
+  const correspondent = 'contact@example.test';
   const {userId,workspaceId} = await db.transaction(async tx => {
     const [user] = await tx.insert(users).values({email:`mail-${randomUUID()}@example.test`,passwordHash:'unused'}).returning();
     const [workspace] = await tx.insert(workspaces).values({name:'Mail lease test'}).returning();
     await tx.insert(memberships).values({userId:user.id,workspaceId:workspace.id,role:'Admin'});
+    const [company] = await tx.insert(companies).values({workspaceId:workspace.id,name:'Test company'}).returning();
+    await tx.insert(people).values({workspaceId:workspace.id,companyId:company.id,name:'Test contact',email:correspondent});
     return {userId:user.id,workspaceId:workspace.id};
   });
   const owner = and(eq(mailConnections.userId,userId),eq(mailConnections.workspaceId,workspaceId));
   t.after(async () => {
     await db.delete(mailConnections).where(owner);
+    await db.delete(people).where(eq(people.workspaceId,workspaceId));
+    await db.delete(companies).where(eq(companies.workspaceId,workspaceId));
     await db.delete(sessions).where(eq(sessions.userId,userId));
     await db.delete(memberships).where(eq(memberships.workspaceId,workspaceId));
     await db.delete(workspaces).where(eq(workspaces.id,workspaceId));
@@ -64,20 +69,36 @@ test('mail operations release the database while waiting for the provider', asyn
     tokens:seal({access_token:randomUUID(),expiry_date:Date.now()+600_000},requireMailConfig()),
   }).returning();
 
-  async function whileProviderPaused(action: object, path: string, verify: () => Promise<void>) {
+  const messageId = 'message_1';
+  const messagePath = '/messages/'+messageId;
+  function providerResponse(input: URL) {
+    assert.equal(input.origin,origin);
+    if(input.pathname.endsWith('/labels')) return Response.json({labels:[{...label,type:'user'}]});
+    if(input.pathname.endsWith('/messages')) return Response.json({messages:[{id:messageId}],nextPageToken:'next'});
+    if(input.pathname.endsWith(messagePath)) return Response.json({
+      id:messageId,labelIds:[label.id],internalDate:'1700000000000',
+      payload:{mimeType:'text/plain',headers:[
+        {name:'From',value:correspondent},
+        {name:'To',value:connection.mailbox},
+        {name:'Subject',value:'Test message'},
+      ],body:{data:Buffer.from('Test body').toString('base64url')}},
+    });
+    assert.fail('Unexpected provider request');
+  }
+
+  async function whileProviderPaused(action: object, path: string, expectedFullReads: number, verify: () => Promise<void>) {
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     let reads = 0;
+    let fullReads = 0;
     const fetch = t.mock.method(globalThis,'fetch',async (input: URL) => {
-      assert.equal(input.origin,origin);
+      if(input.pathname.endsWith(messagePath)) fullReads++;
       if(input.pathname.endsWith(path)) {
         reads++;
         entered.resolve();
         await resume.promise;
       }
-      if(input.pathname.endsWith('/labels')) return Response.json({labels:[{...label,type:'user'}]});
-      if(input.pathname.endsWith('/messages')) return Response.json({messages:[],nextPageToken:'next'});
-      assert.fail('Unexpected provider request');
+      return providerResponse(input);
     });
     const pending = POST(request(action));
     try {
@@ -90,23 +111,50 @@ test('mail operations release the database while waiting for the provider', asyn
       fetch.mock.restore();
     }
     assert.equal((await pending).status,409);
+    assert.equal(fullReads,expectedFullReads);
+  }
+
+  async function setCapture(enabled: boolean, version: number) {
+    const response = await promptly(POST(request({action:'settings',labelId:label.id,enabled,version})));
+    assert.equal(response.status,200);
+    return version+1;
+  }
+
+  async function assertPaused() {
+    const paused = await GET(request()).then(response => response.json());
+    assert.equal(paused.connection.status,'disabled');
+    assert.equal(paused.connection.hasMore,false);
+    assert.deepEqual(await db.select().from(mailMessages).where(eq(mailMessages.connectionId,connection.id)),[]);
   }
 
   const sync = {action:'sync'};
-  await whileProviderPaused(sync,'/messages',async () => {
+  let version = connection.version;
+  await whileProviderPaused(sync,'/messages',0,async () => {
     const duplicates = Array.from({length:5},() => POST(request(sync)));
     const [ordinary,...responses] = await promptly(Promise.all([authGet(request()),...duplicates]));
     assert.equal(ordinary.status,200);
     assert(responses.every(response => response.status===409));
-    const disabled = await promptly(POST(request({action:'settings',labelId:label.id,enabled:false,version:1})));
-    assert.equal(disabled.status,200);
+    version = await setCapture(false,version);
   });
-  const paused = await GET(request()).then(response => response.json());
-  assert.equal(paused.connection.status,'disabled');
-  assert.equal(paused.connection.hasMore,false);
-  assert.deepEqual(await db.select().from(mailMessages).where(eq(mailMessages.connectionId,connection.id)),[]);
+  await assertPaused();
 
-  await whileProviderPaused({action:'labels',version:2},'/labels',async () => {
+  version = await setCapture(true,version);
+  await whileProviderPaused(sync,messagePath,1,async () => {
+    version = await setCapture(false,version);
+  });
+  await assertPaused();
+
+  version = await setCapture(true,version);
+  const fetch = t.mock.method(globalThis,'fetch',async (input: URL) => providerResponse(input));
+  try {
+    assert.equal((await POST(request(sync))).status,200);
+  } finally {
+    fetch.mock.restore();
+  }
+  const imported = await db.select({providerId:mailMessages.providerId}).from(mailMessages).where(eq(mailMessages.connectionId,connection.id));
+  assert.deepEqual(imported,[{providerId:messageId}]);
+
+  await whileProviderPaused({action:'labels',version},'/labels',0,async () => {
     delete process.env.FOLIO_MAIL_ENCRYPTION_KEY;
     try {
       const disconnected = await promptly(DELETE(request(undefined,'DELETE')));
