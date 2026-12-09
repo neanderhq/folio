@@ -18,6 +18,7 @@ x-neander:
     service: web
     port: 8080
     root_probe: /api/health
+    startup_probe: /ready
   environment:
     - service: web
       name: FOLIO_APP_URL
@@ -51,6 +52,6 @@ x-neander:
       source: user
       provider: null
   probes:
-    - path: /api/health
+    - path: /ready
       success_status_range: 2xx
   migration: nextjs-drizzle
