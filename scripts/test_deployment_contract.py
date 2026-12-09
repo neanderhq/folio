@@ -16,9 +16,15 @@ class DeploymentExamplesTests(unittest.TestCase):
         recipe = yaml.safe_load((ROOT / '.neander/compose.yaml').read_text())
         metadata = recipe['x-neander']
         self.assertEqual(metadata['migration'], 'nextjs-drizzle')
-        self.assertEqual(metadata['environment'][0], {'service': 'web', 'name': 'DATABASE_URL',
+        self.assertEqual(next(item for item in metadata['environment'] if item['name']=='DATABASE_URL'), {'service': 'web', 'name': 'DATABASE_URL',
                                                     'required': True, 'source': 'provisioned', 'provider': 'Neon'})
-        optional = metadata['environment'][1:]
+        self.assertEqual(metadata['managed_services'], {'web':['auth','email']})
+        origin=next(item for item in metadata['environment'] if item['name']=='FOLIO_APP_URL')
+        self.assertEqual(origin['binding'],'public_origin')
+        self.assertTrue(origin['required'])
+        account_links = next(item for item in metadata['environment'] if item['name']=='NEANDER_AUTH_ACCOUNT_LINK_URL')
+        self.assertEqual(account_links, {'service':'web','name':'NEANDER_AUTH_ACCOUNT_LINK_URL', 'required':False, 'source':'provisioned','provider':'IdentityPlatform'})
+        optional = [item for item in metadata['environment'] if item['name'] not in ('DATABASE_URL','FOLIO_APP_URL','NEANDER_AUTH_ACCOUNT_LINK_URL')]
         self.assertEqual({item['name'] for item in optional}, {'FOLIO_GOOGLE_CLIENT_ID', 'FOLIO_GOOGLE_CLIENT_SECRET', 'FOLIO_GOOGLE_REDIRECT_URI', 'FOLIO_MAIL_ENCRYPTION_KEY'})
         for item in optional:
             self.assertEqual(item['source'], 'user')

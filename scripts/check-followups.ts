@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
-import { GET as authGet, POST as authPost } from '../app/api/auth/route';
+import { GET as authGet, POST as authPost } from './support/auth-fixture';
 import { GET as crmGet, POST as crmPost, PATCH as crmPatch } from '../app/api/crm/route';
 import { GET as ruleGet, POST as rulePost } from '../app/api/followups/route';
 import { GET as inboxGet } from '../app/api/productivity/route';
@@ -10,7 +10,7 @@ const db = new Client({ connectionString: process.env.DATABASE_URL });
 if (!process.env.DATABASE_URL) throw Error('Explicit disposable DATABASE_URL required');
 type Account = { cookie: string; workspace: string; user: string; email: string };
 type Handler = (r: Request) => Promise<Response>;
-const origin = 'http://localhost';
+const origin = process.env.FOLIO_APP_URL || 'http://localhost';
 async function call(handler: Handler, actor?: Account, body?: object, method = body ? 'POST' : 'GET', workspace?: string) {
  const r = await handler(new Request(origin+'/api/test', { method, headers: { ...(body ? { origin, 'content-type': 'application/json' } : {}), ...(actor ? { cookie: actor.cookie, 'x-workspace-id': workspace || actor.workspace } : {}) }, body: body ? JSON.stringify(body) : undefined }));return { status: r.status, data: await r.json() };
 }

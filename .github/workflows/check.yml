@@ -65,6 +65,7 @@ jobs:
       NEANDER_TEMPLATE_TEST_DATABASE_URL: "postgresql://template:template_ci_only@127.0.0.1:5432/template_check"
       NEANDER_TEMPLATE_IMAGE: "folio:security"
       NEANDER_TEMPLATE_TEST_ORIGIN: "http://127.0.0.1:8080"
+      NEANDER_TEMPLATE_BROWSER_TESTS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,7 +93,11 @@ jobs:
           --output "$RUNNER_TEMP/image-security.json" "$NEANDER_TEMPLATE_IMAGE"
       - run: node .neander/migrate.mjs
       - run: pnpm run template:seed
+      - name: Install the browser for native first-use and phone regressions
+        run: pnpm exec playwright install --with-deps chromium
       - name: Verify the built application and seeded data
+        env:
+          NEANDER_TEMPLATE_UI_EVIDENCE: "${{ runner.temp }}/folio-ui"
         run: pnpm run test:production
       - name: Upload runtime security report
         if: always()

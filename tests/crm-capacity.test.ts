@@ -4,7 +4,10 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
 import { GET, POST } from '../app/api/crm/route';
-import { newSession, passwordHash, sessionCookie } from '../server/auth';
+import { newSession, sessionCookie } from '../server/auth';
+import { tenantAuth } from '../server/managed-identity';
+import { fixtureToken } from '../scripts/support/auth-fixture';
+import { withNativeFixtures } from '../scripts/support/runtime-fixtures';
 import { getDb } from '../server/db';
 import {
   companies, dealStageEvents, deals, memberships, notes, people, sessions, tasks, users, workspaces,
@@ -24,11 +27,12 @@ async function checkCapacity([type, collection]: (typeof cases)[number]) {
   assert.equal(process.env.DATABASE_URL, process.env.NEANDER_TEMPLATE_TEST_DATABASE_URL,
     'DATABASE_URL must match the disposable test database.');
   const db = getDb();
+  const email = `capacity-${randomUUID()}@example.test`;
+  const identity = await tenantAuth().verifyIdToken(await fixtureToken(email, randomUUID(), true));
   const fixtureLabels = Array.from({ length: 499 }, (_, index) => `Fixture ${index + 1}`);
   const { user, workspace, fields } = await db.transaction(async tx => {
     const [user] = await tx.insert(users).values({
-      email: `capacity-${randomUUID()}@example.test`,
-      passwordHash: passwordHash(randomUUID()),
+      email, providerUid: identity.uid,
     }).returning({ id: users.id });
     const [workspace] = await tx.insert(workspaces).values({ name: 'Capacity test' }).returning({ id: workspaces.id });
     await tx.insert(memberships).values({ workspaceId: workspace.id, userId: user.id, role: 'Admin' });
@@ -66,9 +70,9 @@ async function checkCapacity([type, collection]: (typeof cases)[number]) {
     return { user, workspace, fields: fields[type] };
   });
   try {
-    const origin = 'http://localhost';
+    const origin = process.env.FOLIO_APP_URL || 'http://localhost';
     const url = `${origin}/api/crm`;
-    const cookie = sessionCookie(new Request(url), await newSession(user.id)).split(';')[0];
+    const cookie = sessionCookie(new Request(url), await newSession(user.id, identity.auth_time)).split(';')[0];
     const headers = { origin, cookie, 'x-workspace-id': workspace.id };
     const create = (label: string) => POST(new Request(url, {
       method: 'POST',
@@ -127,9 +131,12 @@ async function checkCapacity([type, collection]: (typeof cases)[number]) {
       await tx.delete(sessions).where(eq(sessions.userId, user.id));
       await tx.delete(users).where(eq(users.id, user.id));
     });
+    await tenantAuth().deleteUser(identity.uid);
   }
 }
 
-for (const capacityCase of cases) {
-  test(`concurrent creates preserve the ${capacityCase[0]} collection limit and CRM read`, () => checkCapacity(capacityCase));
-}
+void withNativeFixtures(async () => {
+  for (const capacityCase of cases) {
+    await test(`concurrent creates preserve the ${capacityCase[0]} collection limit and CRM read`, () => checkCapacity(capacityCase));
+  }
+}).catch(error => { console.error(error); process.exitCode = 1; });
