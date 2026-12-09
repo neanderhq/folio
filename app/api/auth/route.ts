@@ -1,53 +1,49 @@
 import { NextResponse } from 'next/server';
-import { eq, sql } from 'drizzle-orm';
-import { AccessError, currentUser, newSession, passwordHash, sameOrigin, sessionCookie, signOut, validPassword, workspaceAccess } from '../../../server/auth';
+import { and, eq, sql } from 'drizzle-orm';
+import { AccessError,currentUser,newSession,sameOrigin,sessionCookie,signOut,workspaceAccess } from '../../../server/auth';
+import { verifiedIdentity } from '../../../server/managed-identity';
 import { getDb } from '../../../server/db';
 import { seedNewWorkspace } from '../../../server/demo-seed';
-import { loginAttempts, memberships, users, workspaces } from '../../../server/schema';
+import { memberships,users,workspaces } from '../../../server/schema';
 import { readBodyText } from '../../../server/request-body';
-export const dynamic = 'force-dynamic';
-const json = (data: object, status = 200) => NextResponse.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
-function fail(e: unknown) { if (e instanceof AccessError) return json({ error: e.message }, e.status); console.error('Auth request failed', e); return json({ error: 'Request failed.' }, 503); }
-async function form(request: Request) {
-  const text = await readBodyText(request, 4096, () => new AccessError('Form too large.', 413));
-  try { const b = JSON.parse(text); if (b && typeof b === 'object' && !Array.isArray(b)) return b as Record<string, unknown>; } catch {}
-  throw new AccessError('Invalid form.', 400);
-}
-const emailOf = (v: unknown) => { if (typeof v !== 'string' || v.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new AccessError('Enter a valid email.', 400); return v.trim().toLowerCase(); };
-const nameOf = (v: unknown) => { if (typeof v !== 'string' || !v.trim() || v.trim().length > 120) throw new AccessError('Enter a workspace name.', 400); return v.trim(); };
-export async function GET(request: Request) { try { const user = await currentUser(request); const workspaceRows = await getDb().select({ id: workspaces.id, name: workspaces.name, role: memberships.role }).from(memberships).innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId)).where(eq(memberships.userId, user.id)); return json({ user, workspaces: workspaceRows }); } catch (e) { return fail(e); } }
-export async function POST(request: Request) { try {
-  sameOrigin(request);
-  const b = await form(request), db = getDb();
-  if (b.action === 'register') {
-    const email = emailOf(b.email), name = nameOf(b.workspaceName);
-    if (typeof b.password !== 'string' || b.password.length < 12 || b.password.length > 128) throw new AccessError('Use a password of 12–128 characters.', 400);
-    const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
-    if (existing.length) throw new AccessError('This email is already registered.', 409);
-    const password = passwordHash(b.password);
-    const user = await db.transaction(async tx => {
-      const [u] = await tx.insert(users).values({ email, passwordHash: password }).returning();
-      const [w] = await tx.insert(workspaces).values({ name }).returning();
-      await tx.insert(memberships).values({ userId: u.id, workspaceId: w.id, role: 'Admin' });
-      await seedNewWorkspace(tx, w.id, u.id);
-      return u;
-    });
-    const token = await newSession(user.id); const response = json({ ok: true }, 201); response.headers.set('Set-Cookie', sessionCookie(request, token)); return response;
-  }
-  if (b.action === 'login') {
-    const email = emailOf(b.email);
-    const [limit] = await db.insert(loginAttempts).values({ email, attempts: 1 }).onConflictDoUpdate({ target: loginAttempts.email, set: {
-      attempts: sql`case when ${loginAttempts.windowStartedAt} < now() - interval '15 minutes' then 1 else ${loginAttempts.attempts} + 1 end`,
-      windowStartedAt: sql`case when ${loginAttempts.windowStartedAt} < now() - interval '15 minutes' then now() else ${loginAttempts.windowStartedAt} end`,
-    } }).returning({ attempts: loginAttempts.attempts });
-    if (limit.attempts > 10) throw new AccessError('Too many sign-in attempts. Try again in 15 minutes.', 429);
-    const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
-    if (typeof b.password !== 'string' || !rows.length || !validPassword(b.password, rows[0].passwordHash)) throw new AccessError('Invalid email or password.', 401);
-    await db.delete(loginAttempts).where(eq(loginAttempts.email, email));
-    const token = await newSession(rows[0].id); const response = json({ ok: true }); response.headers.set('Set-Cookie', sessionCookie(request, token)); return response;
-  }
-  if (b.action === 'logout') { await signOut(request); const response = json({ ok: true }); response.headers.set('Set-Cookie', sessionCookie(request, '', true)); return response; }
-  if (b.action === 'createWorkspace') { const user = await currentUser(request), name = nameOf(b.name); const workspace = await db.transaction(async tx => { const [w] = await tx.insert(workspaces).values({ name }).returning(); await tx.insert(memberships).values({ userId: user.id, workspaceId: w.id, role: 'Admin' }); await seedNewWorkspace(tx, w.id, user.id); return w; }); return json({ workspace }, 201); }
-  if (b.action === 'setMember') { const access = await workspaceAccess(request); if (access.role !== 'Admin') throw new AccessError('Only admins can manage members.', 403); const email = emailOf(b.email); if (b.role !== 'Admin' && b.role !== 'Member' && b.role !== 'Viewer') throw new AccessError('Choose a valid role.', 400); const target = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1); if (!target.length) throw new AccessError('That person must create an account first.', 404); if (target[0].id === access.user.id && b.role !== 'Admin') throw new AccessError('Ask another admin to change your role.', 400); await db.insert(memberships).values({ workspaceId: access.workspaceId, userId: target[0].id, role: b.role }).onConflictDoUpdate({ target: [memberships.workspaceId, memberships.userId], set: { role: b.role } }); return json({ ok: true }); }
-  throw new AccessError('Invalid action.', 400);
-} catch (e) { return fail(e); } }
+export const dynamic='force-dynamic';
+const json=(data:object,status=200)=>NextResponse.json(data,{status,headers:{'Cache-Control':'no-store'}});
+function fail(e:unknown){if(e instanceof AccessError)return json({error:e.message},e.status);console.error('Auth request failed',{code:(e as {code?:string}).code});return json({error:'Request failed. Try again.'},503)}
+async function form(request:Request){const text=await readBodyText(request,24_000,()=>new AccessError('Form too large.',413));try{const b=JSON.parse(text);if(b&&typeof b==='object'&&!Array.isArray(b))return b as Record<string,unknown>}catch{}throw new AccessError('Invalid form.',400)}
+const emailOf=(v:unknown)=>{if(typeof v!=='string'||v.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))throw new AccessError('Enter a valid email.',400);return v.trim().toLowerCase()};
+const nameOf=(v:unknown)=>{if(typeof v!=='string'||!v.trim()||v.trim().length>120)throw new AccessError('Enter a workspace name.',400);return v.trim()};
+export async function GET(request:Request){try{const user=await currentUser(request);const rows=await getDb().select({id:workspaces.id,name:workspaces.name,role:memberships.role}).from(memberships).innerJoin(workspaces,eq(workspaces.id,memberships.workspaceId)).where(eq(memberships.userId,user.id));return json({user,workspaces:rows})}catch(e){return fail(e)}}
+export async function POST(request:Request){try{
+ sameOrigin(request);const b=await form(request),db=getDb();
+ if(b.action==='session'){
+  const identity=await verifiedIdentity(b.idToken),email=emailOf(identity.email);
+  const user=await db.transaction(async tx=>{
+   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${identity.uid}))`);
+   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${email}))`);
+   const [native]=await tx.select().from(users).where(eq(users.providerUid,identity.uid)).limit(1);
+   const [matchingEmail]=await tx.select().from(users).where(eq(users.email,email)).limit(1);
+   if(native&&matchingEmail&&native.id!==matchingEmail.id)throw new AccessError('This verified email belongs to another Folio profile. No profiles have been merged.',409);
+   const existing=native||matchingEmail;
+   if(existing?.providerUid&&existing.providerUid!==identity.uid)throw new AccessError('This account is linked to another identity. Contact your workspace admin.',409);
+   if(existing){await tx.update(users).set({providerUid:identity.uid,passwordHash:null,email}).where(eq(users.id,existing.id));return existing}
+   return (await tx.insert(users).values({email,providerUid:identity.uid}).returning())[0];
+  });
+  const token=await newSession(user.id,identity.auth_time),response=json({ok:true});response.headers.set('Set-Cookie',sessionCookie(request,token));return response;
+ }
+ if(b.action==='logout'){await signOut(request);const response=json({ok:true});response.headers.set('Set-Cookie',sessionCookie(request,'',true));return response}
+ if(b.action==='createWorkspace'){
+  const user=await currentUser(request),name=nameOf(b.name);if(b.examples!==undefined&&typeof b.examples!=='boolean')throw new AccessError('Choose whether to include fictional examples.',400);
+  const workspace=await db.transaction(async tx=>{const [w]=await tx.insert(workspaces).values({name}).returning();await tx.insert(memberships).values({userId:user.id,workspaceId:w.id,role:'Admin'});if(b.examples===true)await seedNewWorkspace(tx,w.id,user.id);return w});return json({workspace},201);
+ }
+ if(b.action==='setMember'){
+  const access=await workspaceAccess(request);if(access.role!=='Admin')throw new AccessError('Only admins can manage members.',403);const email=emailOf(b.email);if(!['Admin','Member','Viewer'].includes(String(b.role)))throw new AccessError('Choose a valid role.',400);
+  await db.transaction(async tx=>{
+   await tx.execute(sql`select id from crm_workspaces where id=${access.workspaceId} for update`);
+   const [target]=await tx.select({id:users.id,role:memberships.role}).from(users).innerJoin(memberships,and(eq(users.id,memberships.userId),eq(memberships.workspaceId,access.workspaceId))).where(eq(users.email,email)).limit(1);
+   if(!target)throw new AccessError('Invite this colleague before changing their role.',404);
+   if(target.role==='Admin'&&b.role!=='Admin'){const admins=await tx.select().from(memberships).where(and(eq(memberships.workspaceId,access.workspaceId),eq(memberships.role,'Admin')));if(admins.length<=1)throw new AccessError('Keep at least one workspace admin.',409)}
+   await tx.update(memberships).set({role:String(b.role)}).where(and(eq(memberships.workspaceId,access.workspaceId),eq(memberships.userId,target.id)));
+  });return json({ok:true});
+ }
+ throw new AccessError('Invalid action.',400);
+}catch(e){return fail(e)}}

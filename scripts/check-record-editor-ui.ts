@@ -1,3 +1,4 @@
+import { fixtureToken } from './support/auth-fixture';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -26,7 +27,8 @@ async function main() {
     // The production session is Secure. Supply the real session explicitly for
     // loopback HTTP API assertions, as the existing image verifier does.
     const cookie = (await context.cookies()).map(item=>`${item.name}=${item.value}`).join('; ');
-    const response = await context.request[method](new URL(path, origin).href, { headers: { origin: origin.origin, 'x-workspace-id': workspace, cookie }, ...(data ? { data } : {}) });
+    if(path==='/api/auth'&&data&&'action' in data&&data.action==='register'){const b=data as unknown as {email:string;password:string;workspaceName:string};await request('post',path,{action:'session',idToken:await fixtureToken(b.email,b.password,true)});return request('post',path,{action:'createWorkspace',name:b.workspaceName},201)}
+      const response = await context.request[method](new URL(path, origin).href, { headers: { origin: origin.origin, 'x-workspace-id': workspace, cookie }, ...(data ? { data } : {}) });
     assert.equal(response.status(), status, await response.text());
     return response.json();
   };
@@ -50,6 +52,7 @@ async function main() {
       }), true, `Long account identity overflowed the sidebar at ${width}px.`);
     }
     await page.setViewportSize({ width: 1440, height: 960 });
+    assert.equal(await page.locator('.desktop-sidebar').evaluate(element=>element.getBoundingClientRect().right<=document.querySelector('main.main')!.getBoundingClientRect().left+1),true,'Sidebar overlaps the main workspace.');
     await capture('sidebar-account-contained');
     const searchOpener = page.getByRole('button', { name: 'Search ⌘ K', exact: true });
     await searchOpener.focus(); await page.keyboard.press('Control+k');
@@ -119,8 +122,8 @@ async function main() {
     assert.equal(saved.owner, 'Reviewed draft'); assert.equal(saved.stage, 'Proposal');
     await page.getByRole('tab', { name: 'Notes', exact: true }).focus();
     await page.keyboard.press('ArrowRight');
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'tab' && document.activeElement.textContent?.trim() === 'Tasks' && document.activeElement.getAttribute('aria-selected') === 'true');
     assert.equal(await page.getByRole('tab', { name: 'Tasks', exact: true }).getAttribute('aria-selected'), 'true');
-    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'tab' && document.activeElement.textContent?.trim() === 'Tasks');
     await pipeline.focus();
     assert.equal(await pipeline.evaluate(element => element === document.activeElement), true);
     const keyboardSave = page.waitForResponse(response => response.url().endsWith('/api/crm') && response.request().method() === 'PATCH' && response.status() === 200);
@@ -177,8 +180,36 @@ async function main() {
     const savedTask = (await request('get', '/api/crm')).tasks.find((item: { id: number }) => item.id === createdTask.id);
     assert.equal(savedTask.dueDate, '2026-11-25', 'Editing/completing a task discarded its changed deadline.');
     assert.equal(savedTask.done, true);
+    await page.goto(new URL(`/?workspace=${workspace}`,origin).href);
+    await page.getByRole('button',{name:'Open navigation',exact:true}).click();
+    await page.getByRole('dialog',{name:'Navigation',exact:true}).getByRole('button',{name:'Companies',exact:true}).click();
+    const csvAction=page.getByRole('button',{name:'Import / export',exact:true});
+    const newAction=page.getByRole('button',{name:'New company',exact:true}).first();
+    for(const action of [csvAction,newAction])assert.equal(await action.evaluate(button=>{
+      const b=button.getBoundingClientRect(),walker=document.createTreeWalker(button,NodeFilter.SHOW_TEXT),labels:DOMRect[]=[];
+      // A label may be a span or adjacent React text nodes. Measure its actual
+      // rendered text, so the check catches hidden/clipped labels in either form.
+      while(walker.nextNode())if(walker.currentNode.textContent?.trim()){const range=document.createRange();range.selectNodeContents(walker.currentNode);labels.push(range.getBoundingClientRect());}
+      return b.left>=0&&b.right<=innerWidth+1&&labels.length>0&&labels.every(label=>label.width>1&&label.height>8&&label.left>=b.left-1&&label.right<=b.right+1);
+    }),true,'Visible toolbar label escaped its own hit target.');
+    await csvAction.click();
+    const transfer=page.getByRole('dialog',{name:'Import / export CSV',exact:true});
+    await transfer.getByLabel('CSV file',{exact:true}).waitFor();
+    await capture('phone-csv-toolbar');await page.keyboard.press('Escape');
+    const noteBody='Fictional launch context: the colleague confirmed the next review and recorded a clear follow-up for the shared company.';
+    await request('post','/api/crm',{type:'note',targetType:'company',targetId:company.id,body:noteBody},201);
+    await page.reload();
+    const phoneNavigate=async(name:string)=>{await page.getByRole('button',{name:'Open navigation',exact:true}).click();await page.getByRole('dialog',{name:'Navigation',exact:true}).getByRole('button',{name,exact:true}).click();};
+    await phoneNavigate('Notes');
+    const noteCard=page.locator('.note-preview').filter({hasText:noteBody});
+    assert.equal(await noteCard.evaluate(card=>{const b=card.getBoundingClientRect(),parts=[...card.children].map(e=>e.getBoundingClientRect());return b.height>90&&parts.every(r=>r.left>=b.left&&r.right<=b.right)&&parts.every((r,i)=>i===0||r.top>=parts[i-1].bottom);}),true,'Phone note card content overlaps or escapes its card.');
+    await capture('phone-notes-index');await noteCard.focus();await page.keyboard.press('Enter');await page.getByRole('heading',{name:'Cedar UI Demo',exact:true}).waitFor();await page.keyboard.press('Escape');
+    await phoneNavigate('Tasks');
+    const summary=page.locator('.task-summary').filter({hasText:taskTitle}),title=summary.locator('.task-summary-title');
+    assert.equal(await summary.evaluate(row=>{const title=row.querySelector('.task-summary-title')!,strong=title.querySelector('strong')!.getBoundingClientRect(),context=title.querySelector('small')!.getBoundingClientRect(),b=title.getBoundingClientRect(),due=row.querySelector('.muted')!.getBoundingClientRect();return strong.bottom<=context.top&&b.right<=due.left&&strong.left>=b.left&&strong.right<=b.right&&context.right<=b.right;}),true,'Phone task title, context or due date overlap.');
+    await capture('phone-task-summary');await title.focus();await page.keyboard.press('Enter');await page.getByRole('dialog',{name:'Edit task',exact:true}).waitFor();await page.keyboard.press('Escape');
     assert.deepEqual(errors, []);
-    if (evidence) writeFileSync(join(evidence, 'record-editor-results.json'), JSON.stringify({ outcome: 'passed', checks: ['long account identity contained at 1440px and 1024px','workspace search forward/reverse Tab containment and Escape return','nested editor forward/reverse Tab containment','unique controls after repeated refresh','current-stage edit without rollback','saved/cancelled draft reopening','stale conflict preserves draft and shows saved values','explicit reviewed retry','keyboard tabs and persisted stage','phone validation correction and focus return','phone task deadline creation/edit/completion/reload'], viewport: { width: 375, height: 812 }, errors }, null, 2));
+    if (evidence) writeFileSync(join(evidence, 'record-editor-results.json'), JSON.stringify({ outcome: 'passed', checks: ['long account identity contained at 1440px and 1024px','workspace search forward/reverse Tab containment and Escape return','nested editor forward/reverse Tab containment','unique controls after repeated refresh','current-stage edit without rollback','saved/cancelled draft reopening','stale conflict preserves draft and shows saved values','explicit reviewed retry','keyboard tabs and persisted stage','phone validation correction and focus return','phone task deadline creation/edit/completion/reload','375px visible toolbar labels inside distinct hit targets and real CSV open','375px readable note card/task summary without overlap and keyboard record/editor open'], viewport: { width: 375, height: 812 }, errors }, null, 2));
     console.log('Rendered record editor passed: sidebar containment, search/nested modal Tab loops, refresh uniqueness, current values, cancelled drafts, stale conflict review, keyboard stage/tabs, 375px validation, dated task creation/edit/completion and persistence.');
   } catch (error) {
     await capture('failure');

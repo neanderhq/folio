@@ -20,7 +20,8 @@ TypeScript is the existing static gate; this migration does not introduce a new 
 
 Production HTTP/static assets, private signup/workspaces, CRM behavior and isolation, seed retries, preserved edits/deletions and container replacement.
 
-The optional `NEANDER_TEMPLATE_BROWSER_TESTS=1` pass requires Chromium installed
+The production gate sets `NEANDER_TEMPLATE_BROWSER_TESTS=1` and installs Chromium.
+A local browser pass requires Chromium installed
 with `pnpm exec playwright install --with-deps chromium`. It runs the rendered
 record editor regression against the same built container: repeated refresh keeps one
 set of controls, opening an editor uses current values, cancelled drafts stay
@@ -63,4 +64,45 @@ do not replace real app checks with boilerplate-only assertions.
 
 `DATABASE_URL=<disposable PostgreSQL URL> pnpm exec tsx scripts/check-mail.ts` uses a locally controlled HTTP OAuth/Gmail provider with the production Google OAuth library. It verifies PKCE/code/refresh, session/expiry/replay/denial/mismatch, explicit label opt-in, encrypted private persistence, pagination/rate-limit retry/dedup/reconciliation, identity/tenant/role boundaries and disconnect races/deletion without a key. It supplies fictional configuration only for this process. Production verification invokes it; no live Gmail credentials are required. See [configuration and limits](email-capture.md).
 
-The optional production browser pass also runs `scripts/check-selected-features-ui.ts`: keyboard rule/stage transitions, stale rule/view drafts and recovery, typed AND filters/columns after reload,375px editing and the unconfigured capture boundary. Against an explicitly controlled-provider built app it additionally exercises consent, label selection, separate opt-in, paginated private capture, persistence/record links and deletion. Evidence output shares `NEANDER_TEMPLATE_UI_EVIDENCE`. A configured UI test refuses to use a real provider.
+The production browser pass also runs `scripts/check-selected-features-ui.ts`: keyboard rule/stage transitions, stale rule/view drafts and recovery, typed AND filters/columns after reload,375px editing and the unconfigured capture boundary. Against an explicitly controlled-provider built app it additionally exercises consent, label selection, separate opt-in, paginated private capture, persistence/record links and deletion. Evidence output shares `NEANDER_TEMPLATE_UI_EVIDENCE`. A configured UI test refuses to use a real provider.
+
+## Native company launch and upgrades
+
+The production verifier starts its own official Firebase Auth emulator and fictional native-SES HTTP inbox, using dynamic ports and a demo project; no live accounts/credentials. Native-provider fixture setup runs outside blocking child checks so email requests can complete. Existing CRM suites set up identities through the emulator and real invitation APIs, then retain their original domain assertions. All twelve PostgreSQL suites and a populated historical0–14→15 migration regression run in the existing production gate. The upgrade database is uniquely named, explicitly empty and dropped after testing; only this disposable CI database requires CREATEDB.
+
+`check-company-onboarding.ts` verifies empty workspace/company/contact, private scopes, hashed invitations, email payload, Admin/Member/Viewer, concurrent/replayed acceptance, rotation/revoke/expiry, unverified/disabled/revoked identity, native configuration failure and uncertain send. `check-company-entry-ui.ts` exercises real browser normal entry through verified first admin and a separate375px colleague, invitation email fixture, shared note/reload and shared-control import/DOM evidence. It records raw videos and reviewed frames only to an explicitly selected ignored evidence directory. Official emulator OOB email actions are disclosed, not real inbox delivery.
+
+Current production dependencies pin a patched grpc-js transitive version for the Firebase SDK; scans remain required. Local fixture verification does not pass actual managed-preview acceptance or optional live Gmail.
+
+## Native account email
+
+Verification/resend and password recovery use the provisioned
+`NEANDER_AUTH_ACCOUNT_LINK_URL` workload identity service. Folio requests only
+`verify` or `reset` for its own managed tenant; it does not call Firebase Admin
+link generation, modify tenant settings or use an alternate sender. The server
+renders matching HTML/plain text with the invitation layout and sends once via
+native SES. A send acknowledgement does not prove inbox delivery. An uncertain
+send is not automatically retried. Reset responses remain generic, and hashed
+recipient/project limits persist in PostgreSQL (migration0016). No code or
+password is stored in that table or returned by Folio APIs.
+
+The normal `/auth/action` page requires an explicit verification/reset action;
+GET does not redeem a link. Google enforces expiry, tenant scope and one-time
+redemption. The action establishes no workspace or Folio session. A subsequent
+verified sign-in and explicit invitation acceptance still enforce membership.
+
+`scripts/check-account-email.ts` exercises the real route, SDK and sender with
+an official Auth emulator behind a narrow account-code/metadata fixture.
+Direct `sendOobCode` calls through that fixture are denied. It covers replay,
+wrong-tenant and origin denial, recipient derivation, throttling/recovery,
+missing configuration, provider denial and uncertain delivery without retries.
+The company-entry browser suite redeems the received Folio email on the actual
+action screen. Email quality checks render invitation, verification and reset
+payloads at640px and375px, with long/Unicode content, images disabled, keyboard
+and axe. These controlled providers are not evidence of hosted receipt.
+
+The self-contained `.neander/certify.mjs` now uses the runner's existing scoped
+disposable inbox to receive and redeem a native verification message, establish
+a Folio session and persist/read a first company and note. It no longer invokes
+the retired password/register route. Full colleague/roles/restart acceptance is
+separately required by Clone Lab; this single-actor probe does not replace it.

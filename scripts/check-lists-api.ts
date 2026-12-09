@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { Client } from 'pg';
-import { GET as authGet, POST as authPost } from '../app/api/auth/route';
+import { GET as authGet, POST as authPost } from './support/auth-fixture';
 import { GET as crmGet, POST as crmPost } from '../app/api/crm/route';
 import { GET as listsGet, POST as listsPost, PATCH as listsPatch, DELETE as listsDelete } from '../app/api/lists/route';
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
 const client = new Client({ connectionString: process.env.DATABASE_URL });
-const origin = 'http://localhost';
+const origin = process.env.FOLIO_APP_URL || 'http://localhost';
 const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const users: string[] = [], workspaces: string[] = [];
 async function call(handler: (r: Request) => Promise<Response>, method: string, body?: object, cookie = '', workspaceId = '', query = '') {

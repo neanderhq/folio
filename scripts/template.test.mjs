@@ -6,6 +6,11 @@ const require = createRequire(import.meta.url);
 const origin = 'https://folio.example.test';
 const encoder = new TextEncoder();
 
+test.before(() => {
+  process.env.FOLIO_APP_URL = origin;
+});
+
+
 function streamedRequest(chunks, { path = '/api/auth', method = 'POST', contentLength } = {}) {
   let pulls = 0;
   let cancelled = false;
@@ -35,20 +40,21 @@ function stubModule(t, path, stubs) {
   t.after(() => { entry.exports = original; });
 }
 
-test('auth enforces the request byte limit before using the database or hashing', async t => {
+test('auth enforces the request byte limit before using the database or managed identity', async t => {
   const getDb = t.mock.fn();
-  const passwordHash = t.mock.fn();
-  const validPassword = t.mock.fn();
+  const verifiedIdentity = t.mock.fn();
+  const signOut = t.mock.fn();
   stubModule(t, '../server/db.ts', { getDb });
-  stubModule(t, '../server/auth.ts', { passwordHash, validPassword });
+  stubModule(t, '../server/auth.ts', { signOut });
+  stubModule(t, '../server/managed-identity.ts', { verifiedIdentity });
   const { POST } = require('../app/api/auth/route.ts');
 
   const json = JSON.stringify({ action: 'logout', label: 'é' });
-  const exactText = json + ' '.repeat(4096 - encoder.encode(json).byteLength);
+  const exactText = json + ' '.repeat(24_000 - encoder.encode(json).byteLength);
   const splitAt = json.indexOf('é') + 1;
   const oversized = encoder.encode(exactText + ' ');
-  assert.equal(oversized.byteLength, 4097);
-  assert.equal((exactText + ' ').length, 4096);
+  assert.equal(oversized.byteLength, 24_001);
+  assert.equal((exactText + ' ').length, 24_000);
 
   const justOver = streamedRequest([oversized.subarray(0, splitAt), oversized.subarray(splitAt)]);
   assert.equal(justOver.request.headers.has('content-length'), false);
@@ -60,24 +66,15 @@ test('auth enforces the request byte limit before using the database or hashing'
   assert.equal(over.pulls, 2);
   assert.equal(over.cancelled, true);
   assert.equal(getDb.mock.callCount(), 0);
-  assert.equal(passwordHash.mock.callCount(), 0);
-  assert.equal(validPassword.mock.callCount(), 0);
+  assert.equal(verifiedIdentity.mock.callCount(), 0);
 
-  for (const action of ['register', 'login']) {
-    const credentials = encoder.encode(JSON.stringify({
-      action,
-      email: 'user@example.test',
-      password: 'test-only-password',
-      workspaceName: 'Test workspace',
-    }));
-    const padding = encoder.encode(' '.repeat(4097 - credentials.byteLength));
-    const { request } = streamedRequest([credentials, padding]);
-    assert.equal(request.headers.has('content-length'), false, action);
-    assert.equal((await POST(request)).status, 413, action);
-    assert.equal(getDb.mock.callCount(), 0, action);
-    assert.equal(passwordHash.mock.callCount(), 0, action);
-    assert.equal(validPassword.mock.callCount(), 0, action);
-  }
+  const session = encoder.encode(JSON.stringify({ action: 'session', idToken: 'fixture-token' }));
+  const padding = encoder.encode(' '.repeat(24_001 - session.byteLength));
+  const { request } = streamedRequest([session, padding]);
+  assert.equal(request.headers.has('content-length'), false);
+  assert.equal((await POST(request)).status, 413);
+  assert.equal(getDb.mock.callCount(), 0);
+  assert.equal(verifiedIdentity.mock.callCount(), 0);
 
   const exact = encoder.encode(exactText);
   const boundary = streamedRequest([exact.subarray(0, splitAt), exact.subarray(splitAt)]);
@@ -85,7 +82,7 @@ test('auth enforces the request byte limit before using the database or hashing'
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true });
   assert.equal(boundary.cancelled, false);
-  assert.equal(getDb.mock.callCount(), 1);
+  assert.equal(signOut.mock.callCount(), 1);
 });
 
 test('request body reader preserves a UTF-8 character split across chunks with an empty chunk between them', async () => {
