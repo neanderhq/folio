@@ -82,6 +82,7 @@ async function main() {
     // Existing/ordinary workspaces are unaffected; disabling initialization survives retries.
     await client.query("UPDATE crm_template_settings SET enabled=false WHERE id='attio-starter-v1'");
     await runFile('node', ['--import', 'tsx', 'scripts/check-crm-api.ts'], { stdio: 'inherit', timeout: 120_000 });
+    await runFile('node', ['--import', 'tsx', '--test', 'tests/crm-capacity.test.ts'], { stdio: 'inherit', timeout: 120_000 });
     await runFile('node', ['--import', 'tsx', 'scripts/check-followups.ts'], { stdio: 'inherit', timeout: 120_000 });
     await runFile('node', ['--import', 'tsx', 'scripts/check-business-views.ts'], { stdio: 'inherit', timeout: 120_000 });
     await runFile('node', ['--import', 'tsx', 'scripts/check-mail.ts'], { stdio: 'inherit', timeout: 120_000 });
