@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { controlledProvider } from './mail-controlled-provider';
-import { GET as authGet, POST as authPost } from '../app/api/auth/route';
+import { GET as authGet, POST as authPost } from './support/auth-fixture';
 import { POST as crmPost, PATCH as crmPatch } from '../app/api/crm/route';
 import { GET as mailGet, POST as mailPost, DELETE as mailDelete } from '../app/api/mail/route';
 import { GET as callback } from '../app/api/mail/callback/route';
 if(!process.env.DATABASE_URL)throw Error('Explicit disposable DATABASE_URL required');
-const db=new Client({connectionString:process.env.DATABASE_URL}),origin='http://localhost';type Actor={cookie:string;workspace:string;user:string;email:string};type Handler=(r:Request)=>Promise<Response>;
+const db=new Client({connectionString:process.env.DATABASE_URL}),origin=process.env.FOLIO_APP_URL||'http://localhost';type Actor={cookie:string;workspace:string;user:string;email:string};type Handler=(r:Request)=>Promise<Response>;
 async function call(h:Handler,a?:Actor,b?:object,method=b?'POST':'GET',query=''){const r=await h(new Request(origin+'/api/mail'+query,{method,headers:{origin,...(a?{cookie:a.cookie,'x-workspace-id':a.workspace}:{}),'content-type':'application/json'},body:b?JSON.stringify(b):undefined}));return {status:r.status,data:await r.json()};}
 async function main(){await db.connect();const provider=await controlledProvider(),actors:Actor[]=[];const tag=randomUUID();const previous={...process.env};try{
  delete process.env.FOLIO_GOOGLE_CLIENT_ID;assert.equal((await call(mailGet)).status,401);

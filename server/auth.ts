@@ -1,65 +1,27 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { promisify } from 'node:util';
+import { createHash, randomBytes } from 'node:crypto';
 import { and, eq, gt } from 'drizzle-orm';
 import { getDb } from './db';
 import { memberships, sessions, users, workspaces } from './schema';
 
 export type Role = 'Admin' | 'Member' | 'Viewer';
-export class AccessError extends Error { constructor(message: string, public status: number) { super(message); } }
+import { AccessError } from './access-error';
+export { AccessError } from './access-error';
+import { publicOrigin } from './runtime-origin';
+import { checkIdentity } from './managed-identity';
 export function sameOrigin(request: Request) {
   const origin = request.headers.get('origin');
-  const url = new URL(request.url);
-  const host = request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host;
-  const protocol = request.headers.get('x-forwarded-proto') || url.protocol.slice(0, -1);
-  if (!origin || origin !== `${protocol}://${host}`) throw new AccessError('Invalid request origin.', 403);
-}
-const publicAuthWindowMs = 60_000;
-const publicAuthLimit = 30;
-// Both public actions share one window per process, regardless of email or request headers.
-let publicAuthWindowEndsAt = 0;
-let publicAuthAttempts = 0;
-
-export function admitPublicAuth() {
-  const now = Date.now();
-  if (now >= publicAuthWindowEndsAt) {
-    publicAuthWindowEndsAt = now + publicAuthWindowMs;
-    publicAuthAttempts = 0;
-  }
-  if (publicAuthAttempts >= publicAuthLimit) throw new AccessError('Too many authentication requests. Try again shortly.', 429);
-  publicAuthAttempts++;
-}
-
-const scryptAsync = promisify(scrypt);
-let activePasswordHashes = 0;
-
-async function derivePassword(password: string, salt: string) {
-  if (activePasswordHashes >= 2) throw new AccessError('Too many authentication requests. Try again shortly.', 429);
-  activePasswordHashes++;
-  try {
-    return await scryptAsync(password, salt, 64);
-  } finally {
-    activePasswordHashes--;
-  }
-}
-
-export async function passwordHash(password: string) {
-  const salt = randomBytes(16).toString('hex');
-  return `${salt}:${(await derivePassword(password, salt)).toString('hex')}`;
-}
-export async function validPassword(password: string, stored: string) {
-  const [salt, expected] = stored.split(':');
-  if (!salt || !expected || expected.length !== 128) return false;
-  const actual = await derivePassword(password, salt);
-  return timingSafeEqual(actual, Buffer.from(expected, 'hex'));
+  // The managed proxy may address Next over internal HTTP. Authority comes
+  // from the provisioned public origin, never caller/proxy-forwarded headers.
+  if (!origin || origin !== publicOrigin()) throw new AccessError('Invalid request origin.', 403);
 }
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
-export async function newSession(userId: string) {
+export async function newSession(userId: string, authTime: number) {
   const token = randomBytes(32).toString('base64url');
-  await getDb().insert(sessions).values({ userId, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 14 * 86400_000) });
+  await getDb().insert(sessions).values({ userId, authTime, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + 14 * 86400_000) });
   return token;
 }
 export function sessionCookie(request: Request, token: string, remove = false) {
-  const secure = new URL(request.url).protocol === 'https:' || process.env.NODE_ENV === 'production';
+  const secure = new URL(publicOrigin()).protocol === 'https:';
   return `ledger_session=${remove ? '' : token}; Path=/; HttpOnly; SameSite=Lax; ${secure ? 'Secure; ' : ''}Max-Age=${remove ? 0 : 14 * 86400}`;
 }
 export function tokenFrom(request: Request) {
@@ -68,9 +30,12 @@ export function tokenFrom(request: Request) {
 export async function currentUser(request: Request) {
   const token = tokenFrom(request);
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new AccessError('Sign in to continue.', 401);
-  const found = await getDb().select({ id: users.id, email: users.email }).from(sessions).innerJoin(users, eq(sessions.userId, users.id)).where(and(eq(sessions.tokenHash, hashToken(token)), gt(sessions.expiresAt, new Date()))).limit(1);
+  const found = await getDb().select({ id: users.id, email: users.email, providerUid: users.providerUid, authTime: sessions.authTime }).from(sessions).innerJoin(users, eq(sessions.userId, users.id)).where(and(eq(sessions.tokenHash, hashToken(token)), gt(sessions.expiresAt, new Date()))).limit(1);
   if (!found.length) throw new AccessError('Sign in to continue.', 401);
-  return found[0];
+  const row=found[0];
+  if(!row.providerUid||!row.authTime)throw new AccessError('Sign in again.',401);
+  await checkIdentity(row.providerUid,row.authTime,row.email);
+  return {id:row.id,email:row.email};
 }
 export async function workspaceAccess(request: Request, write = false) {
   const user = await currentUser(request);
