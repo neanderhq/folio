@@ -19,7 +19,11 @@ test('CRM write budgets are isolated by workspace and reset after expiry', () =>
 test('CRM write routes share a budget within each authorized workspace', async t => {
   const first = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
   const second = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
-  const userId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const firstWriter = { id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', token: 'a'.repeat(43) };
+  const secondWriter = { id: 'ffffffff-ffff-4fff-8fff-ffffffffffff', token: 'b'.repeat(43) };
+  const nonMember = { id: '11111111-1111-4111-8111-111111111111', token: 'c'.repeat(43) };
+  let session = firstWriter;
+  let nonMemberAccessChecks = 0;
   const databaseUrl = process.env.DATABASE_URL;
   process.env.DATABASE_URL = 'postgresql://localhost/crm_test';
   t.after(() => {
@@ -36,9 +40,12 @@ test('CRM write routes share a budget within each authorized workspace', async t
       text.includes(`"${getTableName(table)}"`);
     const workspaceId = params.find(value => value === first || value === second);
 
-    if (usesTable(sessions)) return { rows: [[userId, 'member@example.test']] };
+    if (usesTable(sessions)) return { rows: [[session.id, 'user@example.test']] };
     if (usesTable(memberships)) {
-      return { rows: workspaceId && params.includes(userId) ? [['Member', 'Test workspace']] : [] };
+      if (workspaceId === first && params.includes(nonMember.id)) nonMemberAccessChecks++;
+      const canWrite = (workspaceId && params.includes(firstWriter.id))
+        || (workspaceId === first && params.includes(secondWriter.id));
+      return { rows: canWrite ? [['Member', 'Test workspace']] : [] };
     }
     if (['insert', 'update', 'delete'].includes(operation)) mutations++;
     if (['begin', 'commit', 'rollback'].includes(text) || text.startsWith('select pg_advisory_xact_lock(')) {
@@ -70,12 +77,12 @@ test('CRM write routes share a budget within each authorized workspace', async t
   t.mock.method(Pool.prototype, 'connect', async () => client);
 
   const origin = 'http://crm.example.test';
-  function request(method: string, workspaceId: string, body: object) {
+  function request(method: string, workspaceId: string, body: object, requestOrigin = origin) {
     return new Request(`${origin}/api/crm`, {
       method,
       headers: {
-        origin,
-        cookie: `ledger_session=${'a'.repeat(43)}`,
+        origin: requestOrigin,
+        cookie: `ledger_session=${session.token}`,
         'content-type': 'application/json',
         'x-workspace-id': workspaceId,
       },
@@ -85,7 +92,26 @@ test('CRM write routes share a budget within each authorized workspace', async t
   const createTask = { type: 'task', targetType: 'company', targetId: 1, title: 'Test task' };
   const updateTask = { type: 'task', id: 59, version: 1, title: 'Updated task' };
   const deleteTask = { type: 'task', id: 60, version: 1 };
+  const writes = [
+    ['POST', POST, createTask],
+    ['PATCH', PATCH, updateTask],
+    ['DELETE', DELETE, deleteTask],
+  ] as const;
 
+  for (const [method, handler, body] of writes) {
+    const response = await handler(request(method, first, body, 'http://other.example.test'));
+    assert.equal(response.status, 403, `${method} rejects a cross-origin write`);
+  }
+  session = nonMember;
+  for (const [method, handler, body] of writes) {
+    const previousAccessChecks = nonMemberAccessChecks;
+    const response = await handler(request(method, first, body));
+    assert.ok(nonMemberAccessChecks > previousAccessChecks, `${method} checks the user's workspace access`);
+    assert.ok([403, 404].includes(response.status), `${method} rejects a write from a nonmember`);
+  }
+  assert.equal(mutations, 0, 'Rejected requests did not mutate the workspace');
+
+  session = firstWriter;
   for (let id = 1; id <= 58; id++) {
     const response = await DELETE(request('DELETE', first, { ...deleteTask, id }));
     assert.equal(response.status, 200, `DELETE ${id} within the budget`);
@@ -94,17 +120,18 @@ test('CRM write routes share a budget within each authorized workspace', async t
   assert.equal((await POST(request('POST', first, createTask))).status, 201);
   assert.equal(mutations, 60);
 
-  for (const [method, handler, body] of [
-    ['POST', POST, createTask],
-    ['PATCH', PATCH, { ...updateTask, version: 2, title: 'Another update' }],
-    ['DELETE', DELETE, deleteTask],
-  ] as const) {
-    const response = await handler(request(method, first, body));
-    assert.equal(response.status, 429, `${method} shares the exhausted budget`);
-    assert.match(response.headers.get('retry-after') ?? '', /^(?:[1-9]|[1-5][0-9]|60)$/);
-    assert.equal(mutations, 60, `${method} was rejected before mutation`);
+  for (const writer of [firstWriter, secondWriter]) {
+    session = writer;
+    for (const [method, handler, body] of writes) {
+      const nextBody = method === 'PATCH' ? { ...updateTask, version: 2, title: 'Another update' } : body;
+      const response = await handler(request(method, first, nextBody));
+      assert.equal(response.status, 429, `${method} shares the exhausted budget across writers`);
+      assert.match(response.headers.get('retry-after') ?? '', /^(?:[1-9]|[1-5][0-9]|60)$/);
+      assert.equal(mutations, 60, `${method} was rejected before mutation`);
+    }
   }
 
+  session = firstWriter;
   const response = await POST(request('POST', second, createTask));
   assert.equal(response.status, 201);
   assert.equal((await response.json()).workspaceId, second);
