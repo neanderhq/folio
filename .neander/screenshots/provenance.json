@@ -1,135 +1,143 @@
 {
   "kind": "original_fictional_clone_gallery",
   "product": "Folio",
-  "method": "Playwright Chromium; scripts/check-selected-features-ui.ts with readable fictional display-name substitutions (the CFV3 prefix removed from created records and a fictional sam.rivera@cedar.example.test account); desktop 1440x960 and phone 375x812; settled viewport captures, with an 800ms wait before the record-details dialog capture so its opening transition finishes; private email uses the standard fictional controlled provider fixture.",
+  "method": "Actual production standalone runtime atb651b02, Playwright Chromium, desktop1440x960 and phone375x812; actual PostgreSQL persistence, official native Auth emulator and controlled OAuth/Gmail HTTP provider. Shared-button automatic height and semantic contrast are rendered. Inputs are fictional; gallery names are readable display fixtures. No screenshots are generated from vendor/reference material.",
   "assets": [
     {
       "path": ".neander/thumbnail.png",
       "source_capture": "features-desktop-typed-overview.png",
-      "source_commit": "4956b5d23d9350e8b5c0cd33fe8040fa5689515c",
-      "captured_at": "2026-12-03",
+      "source_commit": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "runtime_build_source": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "captured_at": "2026-12-09",
       "publisher": "Folio browser verification",
-      "content": "Original fictional Folio workspace; no vendor/reference material",
+      "content": "Original fictional Cedar Sales workspace, Sam Rivera and Mira Chen; no vendor/reference material",
       "viewport": [
         1440,
         960
       ],
-      "sha256": "413ca260cd6aedb8d0ec2bc03327d3c7432fb6803507a34e62fa3904d1ba5a0a",
-      "bytes": 125233,
-      "transformations": "None; original viewport PNG copied byte-for-byte",
-      "limits": "Private email uses a visibly labelled controlled fictional OAuth/Gmail HTTP provider; no live Gmail or deployment claim."
+      "sha256": "9a84f81992a9ec88eb3bb5311b6cbfee6f5564ef4e1729e97da5475ed77c91dd",
+      "bytes": 117823,
+      "transformations": "None; original settled viewport PNG copied byte-for-byte. Actual scroll position selected for the relevant workflow.",
+      "limits": "Private email uses visibly labelled controlled fictional OAuth/Gmail HTTP outcomes, not a live Gmail connection. No hosted/publication claim."
     },
     {
       "path": ".neander/screenshots/followups.png",
       "source_capture": "features-desktop-followup-history.png",
-      "source_commit": "4956b5d23d9350e8b5c0cd33fe8040fa5689515c",
-      "captured_at": "2026-12-03",
+      "source_commit": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "runtime_build_source": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "captured_at": "2026-12-09",
       "publisher": "Folio browser verification",
-      "content": "Original fictional Folio workspace; no vendor/reference material",
+      "content": "Original fictional Cedar Sales workspace, Sam Rivera and Mira Chen; no vendor/reference material",
       "viewport": [
         1440,
         960
       ],
-      "sha256": "f83622eea5a3941bff22a27d1e75a368a80882d27fd1bc0bec71906c57533b71",
-      "bytes": 120945,
-      "transformations": "None; original viewport PNG copied byte-for-byte",
-      "limits": "Private email uses a visibly labelled controlled fictional OAuth/Gmail HTTP provider; no live Gmail or deployment claim."
+      "sha256": "68a7a6a80d327d32d8c2d7a3ce8b6d4143478189b3470ca89721c80c02b75685",
+      "bytes": 124026,
+      "transformations": "None; original settled viewport PNG copied byte-for-byte. Actual scroll position selected for the relevant workflow.",
+      "limits": "Private email uses visibly labelled controlled fictional OAuth/Gmail HTTP outcomes, not a live Gmail connection. No hosted/publication claim."
     },
     {
       "path": ".neander/screenshots/business-views.png",
       "source_capture": "features-desktop-typed-view.png",
-      "source_commit": "4956b5d23d9350e8b5c0cd33fe8040fa5689515c",
-      "captured_at": "2026-12-03",
+      "source_commit": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "runtime_build_source": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "captured_at": "2026-12-09",
       "publisher": "Folio browser verification",
-      "content": "Original fictional Folio workspace; no vendor/reference material",
+      "content": "Original fictional Cedar Sales workspace, Sam Rivera and Mira Chen; no vendor/reference material",
       "viewport": [
         1440,
         960
       ],
-      "sha256": "c0aea0518396624f046cd90a764ca5db912e7ed09b6b67410f1c65ed45df5cb6",
-      "bytes": 115640,
-      "transformations": "None; original viewport PNG copied byte-for-byte",
-      "limits": "Private email uses a visibly labelled controlled fictional OAuth/Gmail HTTP provider; no live Gmail or deployment claim."
+      "sha256": "b80c7ce1bab9fb591a0fc92cd68f2a6e76751d720d1f4e7ffa6170c02a792323",
+      "bytes": 96915,
+      "transformations": "None; original settled viewport PNG copied byte-for-byte. Actual scroll position selected for the relevant workflow.",
+      "limits": "Private email uses visibly labelled controlled fictional OAuth/Gmail HTTP outcomes, not a live Gmail connection. No hosted/publication claim."
     },
     {
       "path": ".neander/screenshots/private-email.png",
       "source_capture": "features-desktop-private-mail.png",
-      "source_commit": "4956b5d23d9350e8b5c0cd33fe8040fa5689515c",
-      "captured_at": "2026-12-03",
+      "source_commit": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "runtime_build_source": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "captured_at": "2026-12-09",
       "publisher": "Folio browser verification",
-      "content": "Original fictional Folio workspace; no vendor/reference material",
+      "content": "Original fictional Cedar Sales workspace, Sam Rivera and Mira Chen; no vendor/reference material",
       "viewport": [
         1440,
         960
       ],
-      "sha256": "4717a5d91510a86bae9ca2b8ebdf7dd9e29be3315bba8b0b73162234cd60de01",
-      "bytes": 140659,
-      "transformations": "None; original viewport PNG copied byte-for-byte",
-      "limits": "Private email uses a visibly labelled controlled fictional OAuth/Gmail HTTP provider; no live Gmail or deployment claim."
+      "sha256": "9a007daed0880ca217ff5c95c2841c82a7701caccd160276ec759f4088051b6f",
+      "bytes": 137132,
+      "transformations": "None; original settled viewport PNG copied byte-for-byte. Actual scroll position selected for the relevant workflow.",
+      "limits": "Private email uses visibly labelled controlled fictional OAuth/Gmail HTTP outcomes, not a live Gmail connection. No hosted/publication claim."
     },
     {
       "path": ".neander/screenshots/private-email-record.png",
       "source_capture": "features-desktop-record-mail.png",
-      "source_commit": "4956b5d23d9350e8b5c0cd33fe8040fa5689515c",
-      "captured_at": "2026-12-03",
+      "source_commit": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "runtime_build_source": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "captured_at": "2026-12-09",
       "publisher": "Folio browser verification",
-      "content": "Original fictional Folio workspace; no vendor/reference material",
+      "content": "Original fictional Cedar Sales workspace, Sam Rivera and Mira Chen; no vendor/reference material",
       "viewport": [
         1440,
         960
       ],
-      "sha256": "e43ef060645678622090b5bb8926b4e2213c2af030bce1c2170de0b078f4e36d",
-      "bytes": 150257,
-      "transformations": "None; original viewport PNG copied byte-for-byte",
-      "limits": "Private email uses a visibly labelled controlled fictional OAuth/Gmail HTTP provider; no live Gmail or deployment claim."
+      "sha256": "2e0582ece7a1c4e2120954d7706edf064a44f54e101064cb7a065961c6742075",
+      "bytes": 161291,
+      "transformations": "None; original settled viewport PNG copied byte-for-byte. Actual scroll position selected for the relevant workflow.",
+      "limits": "Private email uses visibly labelled controlled fictional OAuth/Gmail HTTP outcomes, not a live Gmail connection. No hosted/publication claim."
     },
     {
       "path": ".neander/screenshots/mobile-followups.png",
-      "source_capture": "features-phone-followups-overview.png",
-      "source_commit": "4956b5d23d9350e8b5c0cd33fe8040fa5689515c",
-      "captured_at": "2026-12-03",
+      "source_capture": "features-phone-followups.png",
+      "source_commit": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "runtime_build_source": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "captured_at": "2026-12-09",
       "publisher": "Folio browser verification",
-      "content": "Original fictional Folio workspace; no vendor/reference material",
+      "content": "Original fictional Cedar Sales workspace, Sam Rivera and Mira Chen; no vendor/reference material",
       "viewport": [
         375,
         812
       ],
-      "sha256": "2854b8e2e05e66f1e3c9c1e68ceb95a7fe51d7ad9be3e75a0e1e7f9866e7f052",
-      "bytes": 52243,
-      "transformations": "None; original viewport PNG copied byte-for-byte",
-      "limits": "Private email uses a visibly labelled controlled fictional OAuth/Gmail HTTP provider; no live Gmail or deployment claim."
+      "sha256": "4380f30f4fa05fd41caec9c019486d72b018813e21626c13f3dd280b01d5149d",
+      "bytes": 44063,
+      "transformations": "None; original settled viewport PNG copied byte-for-byte. Actual scroll position selected for the relevant workflow.",
+      "limits": "Private email uses visibly labelled controlled fictional OAuth/Gmail HTTP outcomes, not a live Gmail connection. No hosted/publication claim."
     },
     {
       "path": ".neander/screenshots/mobile-business-views.png",
       "source_capture": "features-phone-typed-conditions.png",
-      "source_commit": "4956b5d23d9350e8b5c0cd33fe8040fa5689515c",
-      "captured_at": "2026-12-03",
+      "source_commit": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "runtime_build_source": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "captured_at": "2026-12-09",
       "publisher": "Folio browser verification",
-      "content": "Original fictional Folio workspace; no vendor/reference material",
+      "content": "Original fictional Cedar Sales workspace, Sam Rivera and Mira Chen; no vendor/reference material",
       "viewport": [
         375,
         812
       ],
-      "sha256": "f5aa78c372d4f9682f373f3ba4ee2694480372128ca22f502cd664a4f9608fa0",
-      "bytes": 36626,
-      "transformations": "None; original viewport PNG copied byte-for-byte",
-      "limits": "Private email uses a visibly labelled controlled fictional OAuth/Gmail HTTP provider; no live Gmail or deployment claim."
+      "sha256": "c03a46ca59a182304253f6545e5bf11b547e7a4db2cd39203b59e74b8166c5dc",
+      "bytes": 37159,
+      "transformations": "None; original settled viewport PNG copied byte-for-byte. Actual scroll position selected for the relevant workflow.",
+      "limits": "Private email uses visibly labelled controlled fictional OAuth/Gmail HTTP outcomes, not a live Gmail connection. No hosted/publication claim."
     },
     {
       "path": ".neander/screenshots/mobile-email.png",
       "source_capture": "features-phone-mail-complete.png",
-      "source_commit": "4956b5d23d9350e8b5c0cd33fe8040fa5689515c",
-      "captured_at": "2026-12-03",
+      "source_commit": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "runtime_build_source": "b651b02b641753bbb0a48b936b2bf0c804701b75",
+      "captured_at": "2026-12-09",
       "publisher": "Folio browser verification",
-      "content": "Original fictional Folio workspace; no vendor/reference material",
+      "content": "Original fictional Cedar Sales workspace, Sam Rivera and Mira Chen; no vendor/reference material",
       "viewport": [
         375,
         812
       ],
-      "sha256": "ac41c7378ca6eff8b00fd8ab13c6eb78bb0c89f0dd94433529db660d67299435",
-      "bytes": 59055,
-      "transformations": "None; original viewport PNG copied byte-for-byte",
-      "limits": "Private email uses a visibly labelled controlled fictional OAuth/Gmail HTTP provider; no live Gmail or deployment claim."
+      "sha256": "6b677d3a4a196800106328d6a1abeabe7da3cae4d7b892227d4a56b24abaa2d2",
+      "bytes": 62226,
+      "transformations": "None; original settled viewport PNG copied byte-for-byte. Actual scroll position selected for the relevant workflow.",
+      "limits": "Private email uses visibly labelled controlled fictional OAuth/Gmail HTTP outcomes, not a live Gmail connection. No hosted/publication claim."
     }
   ]
 }
