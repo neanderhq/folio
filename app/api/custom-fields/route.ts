@@ -15,7 +15,10 @@ function fail(error: unknown) {
   return NextResponse.json({ error: 'Custom fields are unavailable. Try again.' }, { status: 503 });
 }
 async function bodyOf(request: Request) {
-  const body = await readBodyText(request, 16_384, () => new CustomFieldError('Form is too large.', 413));
+  const maxLength = 16_384;
+  const tooLarge = () => new CustomFieldError('Form is too large.', 413);
+  const body = await readBodyText(request, maxLength * 3 + 3, tooLarge);
+  if (body.length > maxLength) throw tooLarge();
   try { const parsed: unknown = JSON.parse(body); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>; } catch { /* handled below */ }
   throw new CustomFieldError('Provide a valid JSON form.');
 }

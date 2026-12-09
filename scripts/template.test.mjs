@@ -134,3 +134,35 @@ test('productivity rejects oversized and malformed bodies before updating notifi
   assert.equal(getDb.mock.callCount(), 0);
   assert.equal(update.mock.callCount(), 0);
 });
+
+test('custom field saves retain the decoded limit for multilingual form values', async t => {
+  const saveCustomValues = t.mock.fn(async () => true);
+  const tx = {
+    execute: async () => {},
+    select: () => ({ from: () => ({ where: () => ({ for: () => ({
+      limit: async () => [{ version: 1 }],
+    }) }) }) }),
+    update: () => ({ set: () => ({ where: () => ({ returning: async () => [{ version: 2 }] }) }) }),
+  };
+  const getDb = t.mock.fn(() => ({ transaction: operation => operation(tx) }));
+  stubModule(t, '../server/db.ts', { getDb });
+  stubModule(t, '../server/auth.ts', { workspaceAccess: async () => ({ workspaceId: 'workspace' }) });
+  stubModule(t, '../server/custom-fields.ts', { saveCustomValues });
+  const { PUT } = require('../app/api/custom-fields/route.ts');
+  const values = Object.fromEntries(Array.from({ length: 12 }, (_, index) => ['field-' + index, '界'.repeat(500)]));
+  const form = JSON.stringify({ objectType: 'company', recordId: 1, version: 1, values });
+  assert.ok(form.length < 16_384 && encoder.encode(form).length > 16_384);
+  const put = text => PUT(streamedRequest([encoder.encode(text)], { path: '/api/custom-fields', method: 'PUT' }).request);
+
+  const saved = await put(form);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await saved.json(), { version: 2 });
+  assert.deepEqual(saveCustomValues.mock.calls[0].arguments[4], values);
+
+  const tooManyCharacters = await put(form + ' '.repeat(16_385 - form.length));
+  assert.equal(tooManyCharacters.status, 413);
+  const tooManyBytes = await put('界'.repeat(16_386));
+  assert.equal(tooManyBytes.status, 413);
+  assert.equal(getDb.mock.callCount(), 1);
+  assert.equal(saveCustomValues.mock.callCount(), 1);
+});
