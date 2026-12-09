@@ -460,3 +460,6 @@ dialog.at-block-modal{margin:auto}
 
 /* Phone touch areas: give small controls a 44px hit area without changing their look. */
 @media(max-width:760px){:where(.folio-workspace) :is(button,summary,a[href]){position:relative}:where(.folio-workspace) :is(button,summary,a[href])::before{content:"";position:absolute;inset:min(0px,calc((100% - 44px) / 2))}.folio-workspace :is(input:not([type=checkbox]):not([type=radio]),select){min-height:44px}.folio-workspace :is(.at-nav-row,.home-nav,.new-list,.sidebarfoot button,.listrow,.record-name){min-height:44px}.folio-workspace :is(.home-quick-actions,.at-collection-toolbar>div,.at-filter-toolbar){gap:12px}}
+
+/* Account actions retain the entry layout and keep the return target reachable. */
+.account-action .textlink{display:flex;align-items:center;justify-content:center;min-height:44px}

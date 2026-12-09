@@ -95,4 +95,3 @@ export async function accountActionCode(purpose: "verify" | "reset", email: stri
   }
   const error=invalid();error.cause={upstreamStatus};throw error;
 }
-
