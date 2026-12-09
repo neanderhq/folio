@@ -22,7 +22,9 @@ class DeploymentExamplesTests(unittest.TestCase):
         origin=next(item for item in metadata['environment'] if item['name']=='FOLIO_APP_URL')
         self.assertEqual(origin['binding'],'public_origin')
         self.assertTrue(origin['required'])
-        optional = [item for item in metadata['environment'] if item['name'] not in ('DATABASE_URL','FOLIO_APP_URL')]
+        account_links = next(item for item in metadata['environment'] if item['name']=='NEANDER_AUTH_ACCOUNT_LINK_URL')
+        self.assertEqual(account_links, {'service':'web','name':'NEANDER_AUTH_ACCOUNT_LINK_URL', 'required':False, 'source':'provisioned','provider':'IdentityPlatform'})
+        optional = [item for item in metadata['environment'] if item['name'] not in ('DATABASE_URL','FOLIO_APP_URL','NEANDER_AUTH_ACCOUNT_LINK_URL')]
         self.assertEqual({item['name'] for item in optional}, {'FOLIO_GOOGLE_CLIENT_ID', 'FOLIO_GOOGLE_CLIENT_SECRET', 'FOLIO_GOOGLE_REDIRECT_URI', 'FOLIO_MAIL_ENCRYPTION_KEY'})
         for item in optional:
             self.assertEqual(item['source'], 'user')

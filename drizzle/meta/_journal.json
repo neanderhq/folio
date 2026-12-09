@@ -113,6 +113,13 @@
       "when": 1796088090516,
       "tag": "0015_company_onboarding",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796778000000,
+      "tag": "0016_account_email_limits",
+      "breakpoints": true
     }
   ]
 }

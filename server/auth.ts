@@ -10,10 +10,9 @@ import { publicOrigin } from './runtime-origin';
 import { checkIdentity } from './managed-identity';
 export function sameOrigin(request: Request) {
   const origin = request.headers.get('origin');
-  const url = new URL(request.url);
-  const host = request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host;
-  const protocol = request.headers.get('x-forwarded-proto') || url.protocol.slice(0, -1);
-  if (!origin || origin !== `${protocol}://${host}`) throw new AccessError('Invalid request origin.', 403);
+  // The managed proxy may address Next over internal HTTP. Authority comes
+  // from the provisioned public origin, never caller/proxy-forwarded headers.
+  if (!origin || origin !== publicOrigin()) throw new AccessError('Invalid request origin.', 403);
 }
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 export async function newSession(userId: string, authTime: number) {

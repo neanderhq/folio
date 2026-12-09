@@ -5,7 +5,7 @@ import { mkdirSync,writeFileSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import AxeBuilder from '@axe-core/playwright';
-import { sendInvitation } from '../server/invitation-email';
+import { sendInvitation,sendAccountEmail } from '../server/invitation-email';
 import { invitationMessage } from '../server/email-template';
 import { startEmailFixture } from './support/native-fixtures';
 async function main(){
@@ -42,13 +42,25 @@ async function main(){
     renders.push({case:index,width,height:812,images:'disabled',keyboard:'CTA then fallback link; visible focus',action_box:box,axe_violations:axe.violations,axe_incomplete:axe.incomplete});
    }
   }
+  for(const purpose of ['verify','reset'] as const)for(const email of ['mira.quality@example.test','équipe+'+'long'.repeat(20)+'@example.test']){
+   const url='http://127.0.0.1:3468/auth/action?mode='+(purpose==='verify'?'verifyEmail':'resetPassword')+'&oobCode=fictional-code&invite=fictional-intent';
+   await sendAccountEmail(purpose,email,url);const payload=fixture.state.messages.at(-1)!.input,content=payload.Content.Simple,html=content.Body.Html.Data,text=content.Body.Text.Data;
+   assert.deepEqual(payload.Destination.ToAddresses,[email]);assert.equal(content.Subject.Data,purpose==='verify'?'Verify your email for Folio':'Reset your Folio password');assert(text.includes(email)&&text.includes(url)&&text.includes('ignore this email'));assert(!text.includes('Neander Staging'));
+   const actionLabel=purpose==='verify'?'Verify email':'Reset password';
+   for(const width of [640,375]){
+    await page.setViewportSize({width,height:812});await page.setContent(html);await page.evaluate(()=>document.fonts.ready);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);assert.equal(await page.locator('img,script,iframe,link[rel="stylesheet"]').count(),0);
+    assert((await page.locator('body').innerText()).includes(email));assert.deepEqual(await page.locator('a').evaluateAll(nodes=>nodes.map(n=>(n as HTMLAnchorElement).href)),[url,url]);const action=page.getByRole('link',{name:actionLabel,exact:true}),box=await action.boundingBox();assert(box&&box.height>=44&&box.width>=44);await page.keyboard.press('Tab');assert.equal(await action.evaluate(e=>e===document.activeElement),true);const outline=await action.evaluate(e=>getComputedStyle(e).outlineStyle);assert.notEqual(outline,'none');await page.keyboard.press('Tab');assert.equal(await page.locator('a').nth(1).evaluate(e=>e===document.activeElement),true);
+    const axe=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21aa','wcag22aa']).analyze();assert.deepEqual(axe.violations,[]);const name=purpose+'-'+(email.startsWith('mira')?'normal':'long-unicode');if(out)await page.screenshot({path:join(out,name+'-'+width+'.png'),fullPage:true,animations:'disabled'});renders.push({kind:purpose,case:name,width,images:'disabled',keyboard:'CTA and fallback with visible focus',action_box:box,axe_violations:axe.violations,axe_incomplete:axe.incomplete});
+   }
+   if(out){const name=purpose+'-'+(email.startsWith('mira')?'normal':'long-unicode');writeFileSync(join(out,name+'.json'),JSON.stringify(payload,null,2));writeFileSync(join(out,name+'.html'),html);}
+  }
   const before=fixture.state.messages.length;fixture.state.mode='reject';await assert.rejects(sendInvitation({email:'mira.quality@example.test',workspace:'Cedar',role:'Member',url:'http://127.0.0.1:3468/?invite=fictional-reject'}));assert.equal(fixture.state.messages.length,before);
   fixture.state.mode='uncertain';await assert.rejects(sendInvitation({email:'mira.quality@example.test',workspace:'Cedar',role:'Member',url:'http://127.0.0.1:3468/?invite=fictional-uncertain'}));assert.equal(fixture.state.messages.length,before+1,'Uncertain native send must not retry');
   assert.throws(()=>invitationMessage({email:'mira.quality@example.test',workspace:'Cedar',role:'Member',url:'javascript:window.injected=true'}),/absolute HTTP/);
   assert.deepEqual(errors,[]);checks.push('Actual native SES SDK envelope, UTF-8 subject, HTML and unchanged shipped plain text','Unicode/long/HTML-like values escaped in actual payload render; intended action/fallback URLs equivalent','640px and375px with images disabled, no page overflow,44px CTA and keyboard focus','WCAG2 A/AA and2.1/2.2 AA scans; incomplete results retained for review','Rejected/uncertain provider sends preserved; exactly one uncertain send, no automatic retry');
   const source=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),status=execFileSync('git',['status','--porcelain'],{encoding:'utf8'}),diff=execFileSync('git',['diff','HEAD'],{encoding:'utf8'});const newFiles=['server/email-template.ts','scripts/check-email-quality.ts'].map(p=>({path:p,sha256:createHash('sha256').update(readFileSync(p)).digest('hex')}));
-  if(out)writeFileSync(join(out,'results.json'),JSON.stringify({source_commit:source,source_dirty:!!status,dirty_paths:status.split('\n').filter(Boolean),diff_sha256:createHash('sha256').update(diff).digest('hex'),source_files:newFiles,checks,renders,errors,limits:['Actual SES SDK to fictional protocol inbox, not hosted delivery','Browser HTML renders, not real email-client certification','Firebase-managed verification/resend/reset templates remain separate, uninspected; this is not feature-wide email qualification']},null,2)+'\n');
-  console.log('Native invitation email quality passed: HTML/plain text, escaped long/Unicode content,640/375px, keyboard/44px CTA, axe and unchanged provider failure semantics.');
+  if(out)writeFileSync(join(out,'results.json'),JSON.stringify({source_commit:source,source_dirty:!!status,dirty_paths:status.split('\n').filter(Boolean),diff_sha256:createHash('sha256').update(diff).digest('hex'),source_files:newFiles,checks,renders,errors,limits:['Actual SES SDK to fictional protocol inbox, not hosted delivery','Browser HTML renders, not real email-client certification','Actual sender covered for invitation, verification/resend and password reset; no real hosted inbox delivery established by this fixture']},null,2)+'\n');
+  console.log('Native invitation/verification/reset email quality passed: HTML/plain text, escaped long/Unicode content,640/375px, keyboard/44px CTA, axe and unchanged provider failure semantics.');
  }finally{await browser.close();await new Promise<void>(r=>fixture.server.close(()=>r()))}
 }
 void main().then(()=>process.exit(0),error=>{console.error(error);process.exit(1)});

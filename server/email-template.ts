@@ -23,3 +23,15 @@ export function invitationMessage(input:{email:string;workspace:string;role:stri
  const introduction=`You were invited to ${input.workspace} as ${input.role}.`,instructions=`Sign in with ${input.email}, verify your email, then explicitly accept:`,footer='This link expires in seven days. Ignore it if you did not expect an invitation. CRM records are shared within the company; personal captured email remains private.';
  return {subject:`Invitation to ${input.workspace} on Folio`,text:`${introduction}\n\n${instructions}\n${input.url}\n\n${footer}`,html:renderTransactionalEmail({title:'Your workspace invitation',preview:`Join ${input.workspace} as ${input.role}. Your invitation expires in seven days.`,paragraphs:[introduction,instructions],actionLabel:'Review invitation',actionUrl:input.url,footer})};
 }
+
+export function accountMessage(purpose:'verify'|'reset',email:string,url:string){
+ const title=purpose==='verify'?'Verify your email for Folio':'Reset your Folio password';
+ const paragraphs=purpose==='verify'
+  ? [`A Folio account was created with ${email}.`,`Confirm this email address before creating or joining a company workspace.`]
+  : [`We received a request to reset the Folio password for ${email}.`,`Choose a new password using the secure link below. Your password stays unchanged until you complete the reset.`];
+ const actionLabel=purpose==='verify'?'Verify email':'Reset password';
+ const footer=purpose==='verify'
+  ? 'If you did not create this account, ignore this email. Verification does not join a workspace automatically. If the link no longer works, request a new verification email in Folio.'
+  : 'If you did not request this reset, ignore this email. If the link has expired or was already used, request a new reset email in Folio.';
+ return {subject:title,text:`${title}\n\n${paragraphs.join('\n\n')}\n\n${actionLabel}:\n${url}\n\n${footer}`,html:renderTransactionalEmail({title,preview:paragraphs[1],paragraphs,actionLabel,actionUrl:url,footer})};
+}

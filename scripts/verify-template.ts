@@ -22,8 +22,8 @@ async function main() {
   if (['localhost', '127.0.0.1', '[::1]'].includes(containerDatabase.hostname)) containerDatabase.hostname = 'host.docker.internal';
   const name = `attio-template-${randomUUID()}`, directory = mkdtempSync(join(tmpdir(), 'attio-template-'));
   const bundle = join(directory, 'environment');
-  const testNames=['FOLIO_TEST_PROVIDERS','FOLIO_APP_URL','FIREBASE_AUTH_EMULATOR_HOST','NEANDER_AUTH_PROJECT_ID','NEANDER_AUTH_TENANT_ID','NEANDER_AUTH_API_KEY','NEANDER_AUTH_DOMAIN','NEANDER_AUTH_PROVIDERS','AWS_REGION','AWS_SES_CONFIGURATION_SET','NEANDER_EMAIL_FROM','FOLIO_TEST_SES_ENDPOINT'];
-  const testEnvironment=testNames.map(name=>{let value=process.env[name]||'';if(name==='FIREBASE_AUTH_EMULATOR_HOST'||name==='FOLIO_TEST_SES_ENDPOINT')value=value.replace('127.0.0.1','host.docker.internal');return name+'='+value}).join('\n');
+  const testNames=['FOLIO_TEST_PROVIDERS','FOLIO_APP_URL','FIREBASE_AUTH_EMULATOR_HOST','NEANDER_AUTH_PROJECT_ID','NEANDER_AUTH_TENANT_ID','NEANDER_AUTH_API_KEY','NEANDER_AUTH_DOMAIN','NEANDER_AUTH_PROVIDERS','NEANDER_AUTH_ACCOUNT_LINK_URL','GCE_METADATA_HOST','GCE_METADATA_IP','AWS_REGION','AWS_SES_CONFIGURATION_SET','NEANDER_EMAIL_FROM','FOLIO_TEST_SES_ENDPOINT'];
+  const testEnvironment=testNames.map(name=>{let value=process.env[name]||'';if(['FIREBASE_AUTH_EMULATOR_HOST','FOLIO_TEST_SES_ENDPOINT','NEANDER_AUTH_ACCOUNT_LINK_URL','GCE_METADATA_HOST','GCE_METADATA_IP'].includes(name))value=value.replace('127.0.0.1','host.docker.internal');return name+'='+value}).join('\n');
   writeFileSync(bundle, `DATABASE_URL=${containerDatabase}\n${testEnvironment}\n`, { mode: 0o444 });
   const client = new Client({ connectionString: database });
   const workspaceIds: string[] = [], userIds: string[] = [];
@@ -86,7 +86,7 @@ async function main() {
     await runFile('node', ['--import', 'tsx', 'scripts/check-followups.ts'], { stdio: 'inherit', timeout: 120_000 });
     await runFile('node', ['--import', 'tsx', 'scripts/check-business-views.ts'], { stdio: 'inherit', timeout: 120_000 });
     await runFile('node', ['--import', 'tsx', 'scripts/check-mail.ts'], { stdio: 'inherit', timeout: 120_000 });
-    for(const suite of ['check-csv-api','check-custom-fields','check-lists-api','check-productivity','check-record-edits','check-record-lifecycle','check-reports-api','check-company-onboarding'])await runFile('node',['--import','tsx',`scripts/${suite}.ts`],{stdio:'inherit',timeout:150000});
+    for(const suite of ['check-csv-api','check-custom-fields','check-lists-api','check-productivity','check-record-edits','check-record-lifecycle','check-reports-api','check-company-onboarding','check-account-email'])await runFile('node',['--import','tsx',`scripts/${suite}.ts`],{stdio:'inherit',timeout:150000});
     const existing = await register('existing',false);
     await runFile('node', ['scripts/initialize-template.mjs'], { stdio: 'inherit' });
     assert.equal((await client.query("SELECT enabled FROM crm_template_settings WHERE id='attio-starter-v1'")).rows[0].enabled, false);

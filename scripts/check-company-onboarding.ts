@@ -6,7 +6,7 @@ import { GET as invitesGet, POST as invitesPost } from '../app/api/invitations/r
 import { GET as crmGet, POST as crmPost } from '../app/api/crm/route';
 import { fixtureToken } from './support/auth-fixture';
 import { tenantAuth } from '../server/managed-identity';
-const origin='http://localhost';type Handler=(r:Request)=>Promise<Response>;type Actor={cookie:string;id:string;email:string;workspace:string;uid:string};
+const origin=process.env.FOLIO_APP_URL||'http://localhost';type Handler=(r:Request)=>Promise<Response>;type Actor={cookie:string;id:string;email:string;workspace:string;uid:string};
 async function call(handler:Handler,actor?:Actor,body?:object,token?:string){const r=await handler(new Request(origin+'/api/test'+(token?'?token='+token:''),{method:body?'POST':'GET',headers:{...(body?{origin,'content-type':'application/json'}:{}),...(actor?{cookie:actor.cookie,'x-workspace-id':actor.workspace}:{})},body:body?JSON.stringify(body):undefined}));return {status:r.status,data:await r.json(),response:r}}
 async function main(){
  const db=new Client({connectionString:process.env.DATABASE_URL});await db.connect();const tag=randomUUID(),actors:Actor[]=[],workspaceIds:string[]=[];

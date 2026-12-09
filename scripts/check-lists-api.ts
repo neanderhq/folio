@@ -6,7 +6,7 @@ import { GET as listsGet, POST as listsPost, PATCH as listsPatch, DELETE as list
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
 const client = new Client({ connectionString: process.env.DATABASE_URL });
-const origin = 'http://localhost';
+const origin = process.env.FOLIO_APP_URL || 'http://localhost';
 const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const users: string[] = [], workspaces: string[] = [];
 async function call(handler: (r: Request) => Promise<Response>, method: string, body?: object, cookie = '', workspaceId = '', query = '') {

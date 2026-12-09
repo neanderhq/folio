@@ -181,3 +181,9 @@ export const mailMessages = pgTable('crm_mail_messages', {
 export const mailStates = pgTable('crm_mail_states', {
  hash: varchar('hash',{length:64}).primaryKey(), workspaceId: uuid('workspace_id').notNull().references(()=>workspaces.id), userId: uuid('user_id').notNull().references(()=>users.id), sessionHash: varchar('session_hash',{length:64}).notNull(), verifier: text('verifier').notNull(), expiresAt: timestamp('expires_at',{withTimezone:true}).notNull(), claimed: boolean('claimed').notNull().default(false),
 },t=>[index('crm_mail_states_owner_idx').on(t.workspaceId,t.userId)]);
+
+export const accountEmailLimits = pgTable('crm_account_email_limits', {
+ key: varchar('key',{length:64}).primaryKey(),
+ windowStartedAt: timestamp('window_started_at',{withTimezone:true}).notNull().defaultNow(),
+ attempts: integer('attempts').notNull().default(1),
+});

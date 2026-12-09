@@ -7,7 +7,7 @@ import { POST as csvPost } from '../app/api/csv/route';
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
 const client = new Client({ connectionString: process.env.DATABASE_URL });
-const origin = 'http://localhost';
+const origin = process.env.FOLIO_APP_URL || 'http://localhost';
 const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const users: string[] = [], workspaces: string[] = [];
 type Account = { cookie: string; workspaceId: string; id: string; email: string };

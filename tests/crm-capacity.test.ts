@@ -70,7 +70,7 @@ async function checkCapacity([type, collection]: (typeof cases)[number]) {
     return { user, workspace, fields: fields[type] };
   });
   try {
-    const origin = 'http://localhost';
+    const origin = process.env.FOLIO_APP_URL || 'http://localhost';
     const url = `${origin}/api/crm`;
     const cookie = sessionCookie(new Request(url), await newSession(user.id, identity.auth_time)).split(';')[0];
     const headers = { origin, cookie, 'x-workspace-id': workspace.id };

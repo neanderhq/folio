@@ -73,3 +73,36 @@ The production verifier starts its own official Firebase Auth emulator and ficti
 `check-company-onboarding.ts` verifies empty workspace/company/contact, private scopes, hashed invitations, email payload, Admin/Member/Viewer, concurrent/replayed acceptance, rotation/revoke/expiry, unverified/disabled/revoked identity, native configuration failure and uncertain send. `check-company-entry-ui.ts` exercises real browser normal entry through verified first admin and a separate375px colleague, invitation email fixture, shared note/reload and shared-control import/DOM evidence. It records raw videos and reviewed frames only to an explicitly selected ignored evidence directory. Official emulator OOB email actions are disclosed, not real inbox delivery.
 
 Current production dependencies pin a patched grpc-js transitive version for the Firebase SDK; scans remain required. Local fixture verification does not pass actual managed-preview acceptance or optional live Gmail.
+
+## Native account email
+
+Verification/resend and password recovery use the provisioned
+`NEANDER_AUTH_ACCOUNT_LINK_URL` workload identity service. Folio requests only
+`verify` or `reset` for its own managed tenant; it does not call Firebase Admin
+link generation, modify tenant settings or use an alternate sender. The server
+renders matching HTML/plain text with the invitation layout and sends once via
+native SES. A send acknowledgement does not prove inbox delivery. An uncertain
+send is not automatically retried. Reset responses remain generic, and hashed
+recipient/project limits persist in PostgreSQL (migration0016). No code or
+password is stored in that table or returned by Folio APIs.
+
+The normal `/auth/action` page requires an explicit verification/reset action;
+GET does not redeem a link. Google enforces expiry, tenant scope and one-time
+redemption. The action establishes no workspace or Folio session. A subsequent
+verified sign-in and explicit invitation acceptance still enforce membership.
+
+`scripts/check-account-email.ts` exercises the real route, SDK and sender with
+an official Auth emulator behind a narrow account-code/metadata fixture.
+Direct `sendOobCode` calls through that fixture are denied. It covers replay,
+wrong-tenant and origin denial, recipient derivation, throttling/recovery,
+missing configuration, provider denial and uncertain delivery without retries.
+The company-entry browser suite redeems the received Folio email on the actual
+action screen. Email quality checks render invitation, verification and reset
+payloads at640px and375px, with long/Unicode content, images disabled, keyboard
+and axe. These controlled providers are not evidence of hosted receipt.
+
+The self-contained `.neander/certify.mjs` now uses the runner's existing scoped
+disposable inbox to receive and redeem a native verification message, establish
+a Folio session and persist/read a first company and note. It no longer invokes
+the retired password/register route. Full colleague/roles/restart acceptance is
+separately required by Clone Lab; this single-actor probe does not replace it.
