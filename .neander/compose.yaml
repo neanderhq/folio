@@ -11,12 +11,26 @@ secrets:
   neander_environment:
     file: /run/neander/secrets/neander_environment
 x-neander:
+  contract_version: 2
+  managed_services:
+    web: [auth, email]
   ingress:
     service: web
     port: 8080
     root_probe: /api/health
     startup_probe: /ready
   environment:
+    - service: web
+      name: NEANDER_AUTH_ACCOUNT_LINK_URL
+      required: false
+      source: provisioned
+      provider: IdentityPlatform
+    - service: web
+      name: FOLIO_APP_URL
+      required: true
+      source: provisioned
+      provider: Neander
+      binding: public_origin
     - service: web
       name: DATABASE_URL
       required: true

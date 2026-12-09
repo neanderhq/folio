@@ -1,0 +1,9 @@
+{
+  "source_commit": "ec4c2838cc154637d09dd84a38456f7f3b2ddbda",
+  "installation": "Explicit existing-app migration; customer CRM layout and behavior preserved; canonical2.0.0 shared primitives used.",
+  "adaptations": [
+    "Preserve existing CRM navigation and native nested-dialog focus isolation; shared controls compose canonical Attio2.0.0 wrappers.",
+    "Retain canonical common controls/theme/guide/manifest for repair; omit unused new-project starter recipes/lockfiles from this existing app.",
+    "PostCSS8.5.34 patches current advisories while remaining on foundation PostCSS8; grpc-js1.14.7, uuid11.1.1, OpenTelemetry2.8.0, minimatch11.0.10 and glob14.0.6 overrides patch transitive advisories. Native emulator/build/regressions verify compatibility."
+  ]
+}
