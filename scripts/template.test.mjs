@@ -88,10 +88,10 @@ test('auth enforces the request byte limit before using the database or hashing'
   assert.equal(getDb.mock.callCount(), 1);
 });
 
-test('request body reader preserves a UTF-8 character split across chunks', async () => {
+test('request body reader preserves a UTF-8 character split across chunks with an empty chunk between them', async () => {
   const { readBodyText } = require('../server/request-body.ts');
   const bytes = encoder.encode('é');
-  const { request } = streamedRequest([bytes.subarray(0, 1), bytes.subarray(1)]);
+  const { request } = streamedRequest([bytes.subarray(0, 1), new Uint8Array(0), bytes.subarray(1)]);
   const text = await readBodyText(request, bytes.byteLength, () => new Error('Body exceeded its byte limit'));
   assert.equal(text, 'é');
 });
@@ -103,6 +103,17 @@ test('request body reader cancels an oversized declared length before pulling', 
 
   await assert.rejects(readBodyText(stream.request, 2, () => tooLarge), error => error === tooLarge);
   assert.equal(stream.pulls, 0);
+  assert.equal(stream.cancelled, true);
+});
+
+test('request body reader cancels when streamed bytes exceed the limit despite an in-range declared length', async () => {
+  const { readBodyText } = require('../server/request-body.ts');
+  const stream = streamedRequest([encoder.encode('{}'), encoder.encode(' '), encoder.encode(' ')], { contentLength: 2 });
+  const tooLarge = new Error('Body exceeded its byte limit');
+
+  assert.equal(stream.request.headers.get('content-length'), '2');
+  await assert.rejects(readBodyText(stream.request, 2, () => tooLarge), error => error === tooLarge);
+  assert.equal(stream.pulls, 2);
   assert.equal(stream.cancelled, true);
 });
 

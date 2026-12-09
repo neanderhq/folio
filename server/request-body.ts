@@ -18,6 +18,7 @@ export async function readBodyText(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (value.byteLength === 0) continue;
       size += value.byteLength;
       if (size > maxBytes) {
         void reader.cancel().catch(() => {});
