@@ -6,11 +6,12 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { startEmailFixture } from './native-fixtures';
 import {startAccountLinkFixture} from './account-link-fixture';
+import {controlledProvider} from '../mail-controlled-provider';
 const freePort=()=>new Promise<number>((resolve,reject)=>{const s=createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const address=s.address();if(!address||typeof address==='string')return reject(Error('No port'));s.close(()=>resolve(address.port))})});
 export async function withNativeFixtures(run:()=>Promise<void>){
  if(process.env.FOLIO_TEST_PROVIDERS==='1'){await run();return}
  const previous={...process.env},directory=mkdtempSync(join(tmpdir(),'folio-native-')),port=await freePort(),hub=await freePort(),logging=await freePort();
- const email=await startEmailFixture(0,'0.0.0.0');let child:ChildProcess|undefined,accountLinks:Awaited<ReturnType<typeof startAccountLinkFixture>>|undefined;
+ const email=await startEmailFixture(0,'0.0.0.0');let gmail:Awaited<ReturnType<typeof controlledProvider>>|undefined;let child:ChildProcess|undefined,accountLinks:Awaited<ReturnType<typeof startAccountLinkFixture>>|undefined;
  try{
   const config=join(directory,'firebase.json');writeFileSync(config,JSON.stringify({emulators:{auth:{host:'0.0.0.0',port},hub:{host:'127.0.0.1',port:hub},logging:{host:'127.0.0.1',port:logging},ui:{enabled:false}}}));
   const project='demo-folio-'+Date.now();Object.assign(process.env,{FOLIO_TEST_PROVIDERS:'1',FOLIO_APP_URL:process.env.NEANDER_TEMPLATE_TEST_ORIGIN||'http://127.0.0.1:8080',FIREBASE_AUTH_EMULATOR_HOST:`127.0.0.1:${port}`,NEANDER_AUTH_PROJECT_ID:project,NEANDER_AUTH_TENANT_ID:'folio-fictional',NEANDER_AUTH_API_KEY:'fictional',NEANDER_AUTH_DOMAIN:project+'.firebaseapp.com',NEANDER_AUTH_PROVIDERS:'password',AWS_REGION:'us-east-1',AWS_SES_CONFIGURATION_SET:'folio-fictional',NEANDER_EMAIL_FROM:'Folio <invite@fictional.example.test>',FOLIO_TEST_SES_ENDPOINT:email.url});
@@ -20,7 +21,8 @@ export async function withNativeFixtures(run:()=>Promise<void>){
   accountLinks=await startAccountLinkFixture(port,project,process.env.NEANDER_AUTH_TENANT_ID!);
   const host=new URL(accountLinks.url).host;
   Object.assign(process.env,{FIREBASE_AUTH_EMULATOR_HOST:host,NEANDER_AUTH_ACCOUNT_LINK_URL:accountLinks.url+'/cloud/auth/account-link',GCE_METADATA_HOST:host,GCE_METADATA_IP:host});
+  gmail=await controlledProvider(0,'0.0.0.0');process.env.FOLIO_UI_TEST_GMAIL_ORIGIN=gmail.origin;
   delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
   await run();
- }finally{if(child&&child.exitCode===null){child.kill('SIGINT');await Promise.race([once(child,'exit'),new Promise(r=>setTimeout(r,5000))]);if(child.exitCode===null)child.kill('SIGKILL')}if(accountLinks){accountLinks.server.closeAllConnections();await new Promise<void>(r=>accountLinks!.server.close(()=>r()))}await new Promise<void>(r=>email.server.close(()=>r()));rmSync(directory,{recursive:true,force:true});for(const key of Object.keys(process.env))if(!(key in previous))delete process.env[key];Object.assign(process.env,previous)}
+ }finally{if(child&&child.exitCode===null){child.kill('SIGINT');await Promise.race([once(child,'exit'),new Promise(r=>setTimeout(r,5000))]);if(child.exitCode===null)child.kill('SIGKILL')}if(gmail)await gmail.close();if(accountLinks){accountLinks.server.closeAllConnections();await new Promise<void>(r=>accountLinks!.server.close(()=>r()))}await new Promise<void>(r=>email.server.close(()=>r()));rmSync(directory,{recursive:true,force:true});for(const key of Object.keys(process.env))if(!(key in previous))delete process.env[key];Object.assign(process.env,previous)}
 }

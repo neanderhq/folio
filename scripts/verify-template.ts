@@ -2,8 +2,8 @@ import { fixtureToken } from './support/auth-fixture';
 import { withNativeFixtures } from './support/runtime-fixtures';
 import assert from 'node:assert/strict';
 import { execFileSync,spawn,type SpawnOptions } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { randomUUID,randomBytes } from 'node:crypto';
+import { mkdtempSync, writeFileSync, rmSync,chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from 'pg';
@@ -76,7 +76,16 @@ async function main() {
         env: { ...process.env, NEANDER_TEMPLATE_UI_ORIGIN: origin.origin },
       });
     }
-    if (process.env.NEANDER_TEMPLATE_BROWSER_TESTS === '1') await runFile('node', ['--import', 'tsx', 'scripts/check-selected-features-ui.ts'], {stdio:'inherit',timeout:180_000,env:{...process.env,NEANDER_TEMPLATE_UI_ORIGIN:origin.origin}});
+    if (process.env.NEANDER_TEMPLATE_BROWSER_TESTS === '1') {
+      const evidence=process.env.NEANDER_TEMPLATE_UI_EVIDENCE;
+      await runFile('node',['--import','tsx','scripts/check-selected-features-ui.ts'],{stdio:'inherit',timeout:180000,env:{...process.env,NEANDER_TEMPLATE_UI_ORIGIN:origin.origin,...(evidence?{NEANDER_TEMPLATE_UI_EVIDENCE:join(evidence,'gmail-unconfigured')}:{})}});
+      // The configured UI must exercise actual OAuth/label/sync/recovery, not
+      // silently pass through only the unconfigured branch. Keep both checks.
+      const controlled=process.env.FOLIO_UI_TEST_GMAIL_ORIGIN;assert(controlled,'Owned fictional Gmail protocol provider is required');
+      const gmail={FOLIO_GOOGLE_CLIENT_ID:'fictional-client',FOLIO_GOOGLE_CLIENT_SECRET:'fictional-secret',FOLIO_GOOGLE_REDIRECT_URI:origin.origin+'/api/mail/callback',FOLIO_MAIL_ENCRYPTION_KEY:randomBytes(32).toString('base64'),FOLIO_MAIL_CONTROLLED_PROVIDER:'1',FOLIO_MAIL_TEST_TRANSPORT_ORIGIN:controlled.replace('127.0.0.1','host.docker.internal'),FOLIO_MAIL_TEST_AUTH_ORIGIN:controlled};
+      docker('rm','--force','--volumes',name);started=false;chmodSync(bundle,0o600);writeFileSync(bundle,`DATABASE_URL=${containerDatabase}\n${testEnvironment}\n${Object.entries(gmail).map(([key,value])=>key+'='+value).join('\n')}\n`);chmodSync(bundle,0o444);start();await ready();
+      await runFile('node',['--import','tsx','scripts/check-selected-features-ui.ts'],{stdio:'inherit',timeout:180000,env:{...process.env,NEANDER_TEMPLATE_UI_ORIGIN:origin.origin,FOLIO_REQUIRE_CONFIGURED_MAIL_UI:'1',...(evidence?{NEANDER_TEMPLATE_UI_EVIDENCE:join(evidence,'gmail-configured')}:{})}});
+    }
     await client.query(`CREATE DATABASE ${upgradeName}`);upgradeCreated=true;
     const upgradeDatabase=new URL(database);upgradeDatabase.pathname='/'+upgradeName;
     await runFile('node',['--import','tsx','scripts/check-onboarding-upgrade.ts'],{stdio:'inherit',timeout:150000,env:{...process.env,DATABASE_URL:upgradeDatabase.href,FOLIO_UPGRADE_EMPTY_DATABASE:'1'}});
