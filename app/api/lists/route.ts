@@ -19,7 +19,11 @@ const nameOf = (v: unknown, label: string, max: number) => {
   return v.trim();
 };
 async function bodyOf(request: Request) {
-  const raw = await readBodyText(request, 8192, () => new AccessError('Form is too large.', 413));
+  const maxUnits = 8192;
+  const maxBytes = request.headers.has('content-length') ? maxUnits : maxUnits * 3;
+  const tooLarge = () => new AccessError('Form is too large.', 413);
+  const raw = await readBodyText(request, maxBytes, tooLarge);
+  if (raw.length > maxUnits) throw tooLarge();
   try { const parsed: unknown = JSON.parse(raw); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>; } catch {}
   throw new AccessError('Provide a valid JSON form.', 400);
 }

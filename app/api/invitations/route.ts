@@ -4,6 +4,7 @@ import { getDb } from '../../../server/db';
 import { AccessError,currentUser,sameOrigin,workspaceAccess } from '../../../server/auth';
 import { invitations,memberships,users,workspaces } from '../../../server/schema';
 import { emailConfiguration,publicOrigin,sendInvitation } from '../../../server/invitation-email';
+import { readBodyText } from '../../../server/request-body';
 export const dynamic='force-dynamic';
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
 const json=(data:object,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
@@ -17,7 +18,7 @@ export async function GET(request:Request){try{
  const rows=await getDb().select().from(invitations).where(eq(invitations.workspaceId,access.workspaceId)).orderBy(desc(invitations.createdAt)).limit(100);return json({emailConfigured,invitations:rows.map(summary)});
 }catch(e){return fail(e)}}
 export async function POST(request:Request){try{
- sameOrigin(request);const text=await request.text();if(text.length>4096)throw new AccessError('Form too large.',413);let b:Record<string,unknown>;try{b=JSON.parse(text)}catch{throw new AccessError('Invalid form.',400)}if(!b||Array.isArray(b))throw new AccessError('Invalid form.',400);const db=getDb();
+ sameOrigin(request);const text=await readBodyText(request,4096,()=>new AccessError('Form too large.',413));let b:Record<string,unknown>;try{b=JSON.parse(text)}catch{throw new AccessError('Invalid form.',400)}if(!b||Array.isArray(b))throw new AccessError('Invalid form.',400);const db=getDb();
  if(b.action==='accept'){
   const user=await currentUser(request);if(typeof b.token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(b.token))throw new AccessError('Invitation is unavailable.',404);
   const workspaceId=await db.transaction(async tx=>{
