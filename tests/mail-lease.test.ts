@@ -158,6 +158,22 @@ void withNativeFixtures(async () => {
     await assertPaused();
 
     version = await setCapture(true,version);
+    async function assertStillLeased() {
+      const response = await promptly(POST(request(sync)));
+      assert.equal(response.status,409);
+      assert.match((await response.json()).error,/already in progress/);
+    }
+    await whileProviderPaused(sync,'/messages',0,async () => {
+      const restarted = await promptly(POST(request({action:'restart',version})));
+      assert.equal(restarted.status,200);
+      version++;
+      await assertStillLeased();
+    });
+    await whileProviderPaused(sync,'/messages',0,async () => {
+      version = await setCapture(true,version);
+      await assertStillLeased();
+    });
+    assert.deepEqual(await db.select().from(mailMessages).where(eq(mailMessages.connectionId,connection.id)),[]);
     const fetch = t.mock.method(globalThis,'fetch',async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = requestUrl(input);
       return url.origin === mailOrigin ? providerResponse(url) : realFetch(input, init);
