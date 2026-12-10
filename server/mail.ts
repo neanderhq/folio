@@ -120,7 +120,7 @@ export async function changeMail(a:Actor,b:Record<string,unknown>){
    });
  }
  return getDb().transaction(async tx=>{await writer(tx,a);const c=await connection(tx,a);if(b.version!==c.version)throw settingsChanged();
- if(b.action==='restart'){await tx.update(mailConnections).set({version:c.version+1,generation:null,cursor:null,scanned:0,imported:0,skipped:0,status:c.enabled?'ready':'disabled',error:null}).where(eq(mailConnections.id,c.id));return {message:'Progress reset. Sync the selected label again; existing copies remain until reconciliation completes.'};}
+ if(b.action==='restart'){const version=c.version+1;await tx.update(mailConnections).set({version,generation:null,cursor:null,scanned:0,imported:0,skipped:0,status:c.enabled?'ready':'disabled',error:null}).where(eq(mailConnections.id,c.id));return {version,message:'Progress reset. Sync the selected label again; existing copies remain until reconciliation completes.'};}
  if(b.action!=='settings'||typeof b.labelId!=='string'||typeof b.enabled!=='boolean')throw new AccessError('Choose a label and explicit capture setting.',400);
  const selected=c.labels.find(l=>l.id===b.labelId);if(!selected)throw new AccessError('Choose an available personal label. Refresh labels if it was removed.',400);
  const changed=c.labelId!==selected.id;if(changed){await tx.delete(mailMessages).where(eq(mailMessages.connectionId,c.id));if(b.enabled)throw new AccessError('Save the new label with capture off first, then explicitly enable it.',400);}

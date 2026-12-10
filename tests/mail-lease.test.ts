@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers';
 import { and, eq } from 'drizzle-orm';
@@ -26,7 +28,23 @@ void withNativeFixtures(async () => {
       'Use an explicitly disposable, migrated test database.');
     const db = getDb();
     const origin = process.env.FOLIO_APP_URL!;
-    const mailOrigin = 'http://127.0.0.1:4350';
+    const accessToken = randomUUID();
+    let revocations = 0;
+    const provider = createServer((request, response) => {
+      const url = new URL(request.url!, 'http://localhost');
+      if (request.method !== 'POST' || url.pathname !== '/revoke' || url.searchParams.get('token') !== accessToken) {
+        response.writeHead(400).end();
+        return;
+      }
+      revocations++;
+      response.writeHead(200, {'content-type':'application/json'}).end('{}');
+    });
+    provider.listen(0,'127.0.0.1');
+    await once(provider,'listening');
+    t.after(() => new Promise<void>(resolve => provider.close(() => resolve())));
+    const address = provider.address();
+    assert.ok(address && typeof address !== 'string');
+    const mailOrigin = 'http://127.0.0.1:'+address.port;
     const env = {
       FOLIO_GOOGLE_CLIENT_ID:'test-client',
       FOLIO_GOOGLE_CLIENT_SECRET:randomUUID(),
@@ -74,7 +92,7 @@ void withNativeFixtures(async () => {
     const label = {id:'Label_Fictional',name:'Fictional'};
     const [connection] = await db.insert(mailConnections).values({
       userId,workspaceId,mailbox:'mailbox@example.test',labelId:label.id,labels:[label],enabled:true,status:'ready',
-      tokens:seal({access_token:randomUUID(),expiry_date:Date.now()+600_000},requireMailConfig()),
+      tokens:seal({access_token:accessToken,expiry_date:Date.now()+600_000},requireMailConfig()),
     }).returning();
 
     const messageId = 'message_1';
@@ -104,7 +122,7 @@ void withNativeFixtures(async () => {
       let fullReads = 0;
       const fetch = t.mock.method(globalThis,'fetch',async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = requestUrl(input);
-        if (url.origin !== mailOrigin) return realFetch(input, init);
+        if (url.origin !== mailOrigin || url.pathname === '/revoke') return realFetch(input, init);
         if(url.pathname.endsWith(messagePath)) fullReads++;
         if(url.pathname.endsWith(path)) {
           reads++;
@@ -166,7 +184,9 @@ void withNativeFixtures(async () => {
     await whileProviderPaused(sync,'/messages',0,async () => {
       const restarted = await promptly(POST(request({action:'restart',version})));
       assert.equal(restarted.status,200);
-      version++;
+      const { version: committed } = await restarted.json();
+      assert.equal(committed,version+1);
+      version=committed;
       await assertStillLeased();
     });
     await whileProviderPaused(sync,'/messages',0,async () => {
@@ -195,6 +215,19 @@ void withNativeFixtures(async () => {
         process.env.FOLIO_MAIL_ENCRYPTION_KEY = env.FOLIO_MAIL_ENCRYPTION_KEY;
       }
     });
+    assert.deepEqual(await db.select().from(mailConnections).where(owner),[]);
+    assert.equal(revocations,0);
+
+    await db.insert(mailConnections).values({
+      userId,workspaceId,mailbox:connection.mailbox,labelId:label.id,labels:[label],enabled:true,status:'ready',version,
+      tokens:seal({access_token:accessToken,expiry_date:Date.now()+600_000},requireMailConfig()),
+    });
+    await whileProviderPaused({action:'labels',version},'/labels',0,async () => {
+      const disconnected = await promptly(DELETE(request(undefined,'DELETE')));
+      assert.equal(disconnected.status,200);
+      assert.equal((await disconnected.json()).remoteRevoked,true);
+    });
+    assert.equal(revocations,1);
     assert.deepEqual(await db.select().from(mailConnections).where(owner),[]);
   });
 }).catch(error => { console.error(error); process.exitCode = 1; });
