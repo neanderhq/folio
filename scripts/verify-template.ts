@@ -97,6 +97,7 @@ async function main() {
     await runFile('node', ['--import', 'tsx', 'scripts/check-followups.ts'], { stdio: 'inherit', timeout: 120_000 });
     await runFile('node', ['--import', 'tsx', 'scripts/check-business-views.ts'], { stdio: 'inherit', timeout: 120_000 });
     await runFile('node', ['--import', 'tsx', 'scripts/check-mail.ts'], { stdio: 'inherit', timeout: 120_000 });
+    await runFile('node', ['--import', 'tsx', '--test', 'tests/mail-lease.test.ts'], { stdio: 'inherit', timeout: 120_000 });
     for(const suite of ['check-csv-api','check-custom-fields','check-lists-api','check-productivity','check-record-edits','check-record-lifecycle','check-reports-api','check-company-onboarding','check-account-email'])await runFile('node',['--import','tsx',`scripts/${suite}.ts`],{stdio:'inherit',timeout:150000});
     const existing = await register('existing',false);
     await runFile('node', ['scripts/initialize-template.mjs'], { stdio: 'inherit' });
