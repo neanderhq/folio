@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync,spawn,type SpawnOptions } from 'node:child_process';
 import { randomUUID,randomBytes } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync,chmodSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from 'pg';
@@ -64,6 +65,33 @@ async function main() {
     };
     const records = async (account: Account) => await (await request('/api/crm', account)).json() as Records;
     start(); await ready();
+    for (const [path, limit] of [['/api/auth', 24_000], ['/api/account-email', 24_000], ['/api/invitations', 4_096]] as const) {
+      const oversized = Buffer.from(JSON.stringify({ extra: ' '.repeat(limit) }));
+      const upload = httpRequest(new URL(path, origin), {
+        method: 'POST', signal: AbortSignal.timeout(8_000),
+        headers: { origin: origin.origin, 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
+      });
+      try {
+        const reply = new Promise<{ status?: number; body: string }>((resolve, reject) => {
+          upload.once('error', reject);
+          upload.once('response', response => {
+            let body = '';
+            response.setEncoding('utf8');
+            response.on('data', chunk => { body += chunk; });
+            response.once('error', reject);
+            response.once('end', () => resolve({ status: response.statusCode, body }));
+          });
+        });
+        upload.write(oversized.subarray(0, limit / 2));
+        upload.write(oversized.subarray(limit / 2));
+        const tooLarge = await reply;
+        assert.equal(tooLarge.status, 413, path + ' rejects the form before the fixture upload ends');
+        assert.deepEqual(JSON.parse(tooLarge.body), { error: 'Form too large.' });
+      } finally {
+        upload.destroy();
+      }
+    }
+    await request('/api/health');
     await runFile('python3', ['scripts/test_entrypoint.py'], { stdio: 'inherit', env: { ...process.env, ...(emulated ? { DOCKER_DEFAULT_PLATFORM: 'linux/amd64', NEANDER_TEMPLATE_EMULATED: '1' } : {}) } });
     await runFile('python3', ['scripts/smoke.py', origin.origin], { stdio: 'inherit' });
     if(process.env.NEANDER_TEMPLATE_BROWSER_TESTS==='1')await runFile('node',['--import','tsx','scripts/check-email-quality.ts'],{stdio:'inherit',timeout:180000,env:{...process.env}});

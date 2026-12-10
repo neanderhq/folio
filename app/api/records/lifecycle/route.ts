@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../../server/auth';
 import { getDb } from '../../../../server/db';
+import { readBodyText } from '../../../../server/request-body';
 import { recordLifecycleEvents, users } from '../../../../server/schema';
 import { and, eq, or, sql } from 'drizzle-orm';
 import { LifecycleError, mergeRecords, previewMerge, recordId, recordType, recordVersion, resolveRecord, restoreRecord, softDelete, trashRecords, type Resolution } from '../../../../server/record-lifecycle';
@@ -16,8 +17,7 @@ function fail(error: unknown) {
   return NextResponse.json({ error: 'This record change is unavailable. Try again.' }, { status: 503 });
 }
 async function bodyOf(request: Request) {
-  const raw = await request.text();
-  if (raw.length > 16_384) throw new LifecycleError('Form is too large.', 413);
+  const raw = await readBodyText(request, 16_384, () => new LifecycleError('Form is too large.', 413));
   try { const body: unknown = JSON.parse(raw); if (body && typeof body === 'object' && !Array.isArray(body)) return body as Record<string, unknown>; } catch { /* invalid JSON */ }
   throw new LifecycleError('Provide a valid JSON form.');
 }

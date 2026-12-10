@@ -4,6 +4,7 @@ import { getDb } from '../../../server/db';
 import { memberships, notifications, tasks, users } from '../../../server/schema';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { activeRecordIds } from '../../../server/record-lifecycle';
+import { readBodyText } from '../../../server/request-body';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,11 +39,12 @@ export async function PATCH(request: Request) {
     const { workspaceId, user } = await workspaceAccess(request);
     let body: unknown;
     try {
-      if (Number(request.headers.get('content-length')) > 1024) return NextResponse.json({ error: 'Request is too large.' }, { status: 413 });
-      const text = await request.text();
-      if (text.length > 1024) return NextResponse.json({ error: 'Request is too large.' }, { status: 413 });
+      const text = await readBodyText(request, 1024, () => new AccessError('Request is too large.', 413));
       body = JSON.parse(text);
-    } catch { return NextResponse.json({ error: 'Provide a valid request.' }, { status: 400 }); }
+    } catch (error) {
+      if (error instanceof AccessError) throw error;
+      return NextResponse.json({ error: 'Provide a valid request.' }, { status: 400 });
+    }
     const rawId = body && typeof body === 'object' && 'id' in body ? body.id : null;
     const id = Number(rawId);
     if (!Number.isSafeInteger(id) || id <= 0) return NextResponse.json({ error: 'Choose a notification.' }, { status: 400 });

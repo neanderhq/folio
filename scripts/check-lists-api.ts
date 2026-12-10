@@ -73,7 +73,27 @@ try {
   assert.equal((await call(listsPost, 'POST', { action: 'saveView', listId: first, viewId, config: { filterStage: '', sort: 'name', columns: ['name'] } }, viewer.cookie, owner.workspaceId)).status, 403);
   assert.equal((await call(listsPost, 'POST', { action: 'saveView', listId: first, viewId, config: { filterStage: 'Done', sort: 'newest', columns: ['name', 'stage'] } }, owner.cookie, owner.workspaceId)).status, 200);
   const saved = await call(listsGet, 'GET', undefined, owner.cookie, owner.workspaceId, `?listId=${first}`);
-  assert.equal(saved.data.views.find((v: any) => v.id === viewId).config.filterStage, 'Done');
+  const savedView = saved.data.views.find((v: any) => v.id === viewId);
+  assert.equal(savedView.config.filterStage, 'Done');
+  const multilingual = Array.from({length: 8}, (_, index) => ({
+    field: 'name', operator: 'contains', value: '資料'.repeat(200) + index,
+  }));
+  const form = JSON.stringify({
+    action: 'saveView', listId: first, viewId, version: savedView.version,
+    config: { version: 2, filterStage: 'Done', sort: 'newest', columns: ['name', 'stage'], filters: multilingual },
+  });
+  assert.ok(form.length < 8192 && Buffer.byteLength(form) > 8192);
+  const headers = { origin, 'content-type': 'application/json', cookie: owner.cookie, 'x-workspace-id': owner.workspaceId };
+  const declared = new Request(origin + '/api/lists', { method: 'POST', body: form, headers: {
+    ...headers, 'content-length': String(Buffer.byteLength(form)),
+  } });
+  assert.equal((await listsPost(declared)).status, 413);
+  const withoutLength = new Request(origin + '/api/lists', { method: 'POST', headers, body: form });
+  assert.equal(withoutLength.headers.get('content-length'), null);
+  const multilingualSaved = await listsPost(withoutLength);
+  assert.equal(multilingualSaved.status, 200, await multilingualSaved.clone().text());
+  const multilingualReloaded = await call(listsGet, 'GET', undefined, owner.cookie, owner.workspaceId, `?listId=${first}`);
+  assert.deepEqual(multilingualReloaded.data.views.find((v: any) => v.id === viewId).config.filters, multilingual);
   assert.equal((await call(listsDelete, 'DELETE', { listId: first, entryId: a.data.entry.id }, owner.cookie, owner.workspaceId)).status, 200);
   assert.equal((await call(listsGet, 'GET', undefined, owner.cookie, owner.workspaceId, `?listId=${first}`)).data.entries.length, 0);
   assert.equal((await call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId)).data.deals.some((x: any) => x.id === d.data.id), true);

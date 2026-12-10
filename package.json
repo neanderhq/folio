@@ -13,7 +13,7 @@
     "check": "tsc --noEmit",
     "seed": "node --env-file-if-exists=.env.local --import tsx scripts/seed.ts",
     "template:seed": "node scripts/initialize-template.mjs",
-    "test": "python3 scripts/test_deployment_contract.py",
+    "test": "python3 scripts/test_deployment_contract.py && tsx --test scripts/template.test.mjs",
     "test:template": "tsx scripts/verify-template.ts",
     "test:policy": "python3 scripts/check_repository.py",
     "verify": "pnpm run check && pnpm run test && pnpm run test:dev-origins && pnpm run test:origin && pnpm run test:policy && pnpm run build",

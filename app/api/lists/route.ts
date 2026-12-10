@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { and, eq, isNull, sql, inArray } from 'drizzle-orm';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { getDb } from '../../../server/db';
+import { readBodyText } from '../../../server/request-body';
 import { companies, crmListEntries, crmListGrants, crmLists, crmListViews, deals, memberships, users, customFields, customValues } from '../../../server/schema';
 import { businessFields, evaluateView, normalizeViewConfig } from '../../../shared/list-business-views';
 import { DEFAULT_VIEW, LIST_COLUMNS, LIST_STAGES, type ListViewConfig } from '../../../shared/lists';
@@ -18,9 +19,11 @@ const nameOf = (v: unknown, label: string, max: number) => {
   return v.trim();
 };
 async function bodyOf(request: Request) {
-  if (Number(request.headers.get('content-length')) > 8192) throw new AccessError('Form is too large.', 413);
-  const raw = await request.text();
-  if (raw.length > 8192) throw new AccessError('Form is too large.', 413);
+  const maxUnits = 8192;
+  const maxBytes = request.headers.has('content-length') ? maxUnits : maxUnits * 3;
+  const tooLarge = () => new AccessError('Form is too large.', 413);
+  const raw = await readBodyText(request, maxBytes, tooLarge);
+  if (raw.length > maxUnits) throw tooLarge();
   try { const parsed: unknown = JSON.parse(raw); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>; } catch {}
   throw new AccessError('Provide a valid JSON form.', 400);
 }

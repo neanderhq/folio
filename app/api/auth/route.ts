@@ -5,10 +5,11 @@ import { verifiedIdentity } from '../../../server/managed-identity';
 import { getDb } from '../../../server/db';
 import { seedNewWorkspace } from '../../../server/demo-seed';
 import { memberships,users,workspaces } from '../../../server/schema';
+import { readBodyText } from '../../../server/request-body';
 export const dynamic='force-dynamic';
 const json=(data:object,status=200)=>NextResponse.json(data,{status,headers:{'Cache-Control':'no-store'}});
 function fail(e:unknown){if(e instanceof AccessError)return json({error:e.message},e.status);console.error('Auth request failed',{code:(e as {code?:string}).code});return json({error:'Request failed. Try again.'},503)}
-async function form(request:Request){const text=await request.text();if(text.length>24000)throw new AccessError('Form too large.',413);try{const b=JSON.parse(text);if(b&&typeof b==='object'&&!Array.isArray(b))return b as Record<string,unknown>}catch{}throw new AccessError('Invalid form.',400)}
+async function form(request:Request){const text=await readBodyText(request,24_000,()=>new AccessError('Form too large.',413));try{const b=JSON.parse(text);if(b&&typeof b==='object'&&!Array.isArray(b))return b as Record<string,unknown>}catch{}throw new AccessError('Invalid form.',400)}
 const emailOf=(v:unknown)=>{if(typeof v!=='string'||v.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))throw new AccessError('Enter a valid email.',400);return v.trim().toLowerCase()};
 const nameOf=(v:unknown)=>{if(typeof v!=='string'||!v.trim()||v.trim().length>120)throw new AccessError('Enter a workspace name.',400);return v.trim()};
 export async function GET(request:Request){try{const user=await currentUser(request);const rows=await getDb().select({id:workspaces.id,name:workspaces.name,role:memberships.role}).from(memberships).innerJoin(workspaces,eq(workspaces.id,memberships.workspaceId)).where(eq(memberships.userId,user.id));return json({user,workspaces:rows})}catch(e){return fail(e)}}
