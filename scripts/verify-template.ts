@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync,spawn,type SpawnOptions } from 'node:child_process';
 import { randomUUID,randomBytes } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync,chmodSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from 'pg';
@@ -64,21 +65,30 @@ async function main() {
     };
     const records = async (account: Account) => await (await request('/api/crm', account)).json() as Records;
     start(); await ready();
-    const oversized = new TextEncoder().encode(JSON.stringify({ action: 'session', idToken: 'fixture', extra: ' '.repeat(24_000) }));
-    const body = new ReadableStream<Uint8Array>({
-      start(stream) {
-        stream.enqueue(oversized.subarray(0, 12_000));
-        stream.enqueue(oversized.subarray(12_000));
-        stream.close();
-      },
+    const oversized = Buffer.from(JSON.stringify({ action: 'session', idToken: 'fixture', extra: ' '.repeat(24_000) }));
+    const upload = httpRequest(new URL('/api/auth', origin), {
+      method: 'POST', signal: AbortSignal.timeout(8_000),
+      headers: { origin: origin.origin, 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
     });
-    const signInRequest = {
-      method: 'POST', body, duplex: 'half' as const, signal: AbortSignal.timeout(8_000),
-      headers: { origin: origin.origin, 'content-type': 'application/json' },
-    };
-    const tooLarge = await fetch(new URL('/api/auth', origin), signInRequest);
-    assert.equal(tooLarge.status, 413, 'The built image rejects oversized streamed sign-in forms');
-    assert.deepEqual(await tooLarge.json(), { error: 'Form too large.' });
+    try {
+      const reply = new Promise<{ status?: number; body: string }>((resolve, reject) => {
+        upload.once('error', reject);
+        upload.once('response', response => {
+          let body = '';
+          response.setEncoding('utf8');
+          response.on('data', chunk => { body += chunk; });
+          response.once('error', reject);
+          response.once('end', () => resolve({ status: response.statusCode, body }));
+        });
+      });
+      upload.write(oversized.subarray(0, 12_000));
+      upload.write(oversized.subarray(12_000));
+      const tooLarge = await reply;
+      assert.equal(tooLarge.status, 413, 'The built image rejects the form before the upload ends');
+      assert.deepEqual(JSON.parse(tooLarge.body), { error: 'Form too large.' });
+    } finally {
+      upload.destroy();
+    }
     await request('/api/health');
     await runFile('python3', ['scripts/test_entrypoint.py'], { stdio: 'inherit', env: { ...process.env, ...(emulated ? { DOCKER_DEFAULT_PLATFORM: 'linux/amd64', NEANDER_TEMPLATE_EMULATED: '1' } : {}) } });
     await runFile('python3', ['scripts/smoke.py', origin.origin], { stdio: 'inherit' });
