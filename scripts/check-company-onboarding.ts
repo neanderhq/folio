@@ -35,10 +35,47 @@ async function main(){
   assert.equal((await call(invitesPost,member,{action:'invite',email:viewer.email,role:'Admin'})).status,403);
   const note=await call(crmPost,member,{type:'note',targetType:'person',targetId:person.data.id,body:'First colleague note'});assert.equal(note.status,201);
   assert((await call(crmGet,admin)).data.notes.some((n:any)=>n.id===note.data.id));
-  const v=await invite(admin,viewer,'Viewer');assert.equal((await call(invitesPost,viewer,{action:'accept',token:v.token})).status,200);viewer.workspace=admin.workspace;
+  const v=await invite(admin,viewer,'Viewer');
+  await db.query('begin');
+  let requests: ReturnType<typeof call>[] = [];
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // Hold the same workspace lock mode PostgreSQL uses for a membership FK check.
+    const locked = await db.query('select id from crm_workspaces where id=$1 for key share', [admin.workspace]);
+    assert.equal(locked.rowCount, 1);
+    requests = [
+      call(authPost, admin, { action: 'setMember', email: member.email, role: 'Viewer' }),
+      call(invitesPost, viewer, { action: 'accept', token: v.token }),
+    ];
+    const [changed, accepted] = await Promise.race([
+      Promise.all(requests),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(() => reject(new Error('Role change and acceptance must finish while the workspace key-share lock is held.')), 10_000);
+      }),
+    ]);
+    assert.equal(changed.status, 200, 'The Admin can change a role while the workspace key-share lock is held');
+    assert.equal(accepted.status, 200, 'The verified invitee can join during the role change');
+    assert.equal(accepted.data.workspaceId, admin.workspace);
+  } finally {
+    clearTimeout(deadline);
+    await db.query('rollback');
+    await Promise.allSettled(requests);
+  }
+  viewer.workspace=admin.workspace;
+  const { rows: joinedRoles } = await db.query(
+    'select user_id, role from crm_memberships where workspace_id=$1', [admin.workspace],
+  );
+  assert.deepEqual(new Map(joinedRoles.map(row => [row.user_id, row.role])), new Map([
+    [admin.id, 'Admin'], [member.id, 'Viewer'], [viewer.id, 'Viewer'],
+  ]));
+  const { rows: [acceptedInvitation] } = await db.query(
+    'select accepted_by, accepted_at from crm_invitations where id=$1', [v.id],
+  );
+  assert.equal(acceptedInvitation.accepted_by, viewer.id);
+  assert.ok(acceptedInvitation.accepted_at);
   assert.equal((await call(crmGet,viewer)).status,200);assert.equal((await call(crmPost,viewer,{type:'note',targetType:'person',targetId:person.data.id,body:'Denied'})).status,403);assert.equal((await call(invitesGet,viewer)).status,403);
   assert.equal((await call(authPost,admin,{action:'setMember',email:admin.email,role:'Viewer'})).status,409,'Cannot remove last admin');
-  assert.equal((await call(authPost,admin,{action:'setMember',email:member.email,role:'Viewer'})).status,200);assert.equal((await call(invitesPost,member,{action:'accept',token:first.token})).status,200);assert.equal((await db.query('select role from crm_memberships where user_id=$1 and workspace_id=$2',[member.id,admin.workspace])).rows[0].role,'Viewer','Replay must not restore old role');
+  assert.equal((await call(invitesPost,member,{action:'accept',token:first.token})).status,200);assert.equal((await db.query('select role from crm_memberships where user_id=$1 and workspace_id=$2',[member.id,admin.workspace])).rows[0].role,'Viewer','Replay must not restore old role');
   const rotated=await invite(admin,outsider);const resend=await call(invitesPost,admin,{action:'resend',id:rotated.id});assert.equal(resend.status,201);const newToken=new URL(resend.data.inviteUrl).searchParams.get('invite')!;assert.notEqual(rotated.token,newToken);const resentMessages=await(await fetch(process.env.FOLIO_TEST_SES_ENDPOINT+'/messages')).json();const resent=resentMessages.filter((m:any)=>m.input.Destination.ToAddresses[0]===outsider.email).at(-1).input.Content.Simple.Body;assert(resent.Html.Data.includes(resend.data.inviteUrl)&&resent.Text.Data.includes(resend.data.inviteUrl));assert(!resent.Html.Data.includes(rotated.token),'Intentional resend uses the new link, not the rotated token');assert.equal((await call(invitesPost,outsider,{action:'accept',token:rotated.token})).status,410);
   assert.equal((await call(invitesPost,admin,{action:'revoke',id:rotated.id})).status,200);assert.equal((await call(invitesPost,outsider,{action:'accept',token:newToken})).status,410);
   const expired=await invite(admin,outsider);await db.query("update crm_invitations set expires_at=now()-interval '1second' where id=$1",[expired.id]);assert.equal((await call(invitesPost,outsider,{action:'accept',token:expired.token})).status,410);

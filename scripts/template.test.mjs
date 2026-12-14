@@ -85,6 +85,103 @@ test('auth enforces the request byte limit before using the database or managed 
   assert.equal(signOut.mock.callCount(), 1);
 });
 
+test('member and invitation writes require a current Admin after admission', async t => {
+  const { invitations, memberships, users } = require('../server/schema.ts');
+  const { PgDialect } = require('drizzle-orm/pg-core');
+  const dialect = new PgDialect();
+  const workspaceId = '00000000-0000-4000-8000-000000000001';
+  const invitationId = '00000000-0000-4000-8000-000000000002';
+  const initialInvitation = { id: invitationId, email: 'pending@example.test', role: 'Viewer', tokenHash: 'previous' };
+  const roles = { actor: 'Admin', colleague: 'Member' };
+  const rows = [];
+  let demoteOnTransaction;
+  const write = (table, values) => {
+    if (table === memberships) {
+      roles.colleague = values.role;
+      return [];
+    }
+    assert.equal(table, invitations);
+    Object.assign(rows.at(-1), values);
+    return [rows.at(-1)];
+  };
+  const update = table => ({ set: values => ({ where: () => {
+    const changed = write(table, values);
+    return { returning: async () => changed };
+  } }) });
+  const tx = {
+    execute: t.mock.fn(async query => dialect.sqlToQuery(query)),
+    select: fields => ({ from: table => {
+      if (table === memberships) return { where: condition => ({ for: async lock => {
+        assert.equal(lock, 'share');
+        assert.deepEqual(dialect.sqlToQuery(condition).params, [workspaceId, 'actor']);
+        return [{ role: roles.actor }];
+      } }) };
+      if (table === users) return { innerJoin: () => ({ where: () => ({ limit: async () =>
+        fields.role ? [{ id: 'colleague', role: roles.colleague }] : [],
+      }) }) };
+      assert.equal(table, invitations);
+      return { where: () => ({ for: async () => [rows[0]], limit: async () => [] }) };
+    } }),
+    update,
+    insert: table => ({ values: values => ({ returning: async () => {
+      assert.equal(table, invitations);
+      rows.push({ id: 'new-invitation', ...values });
+      return [rows.at(-1)];
+    } }) }),
+  };
+  const workspaceAccess = t.mock.fn(async () => ({ workspaceId, role: roles.actor, user: { id: 'actor' } }));
+  const transaction = t.mock.fn(async operation => {
+    if (demoteOnTransaction) roles.actor = 'Member';
+    return operation(tx);
+  });
+  const sendInvitation = t.mock.fn(async () => 'fixture-message');
+  stubModule(t, '../server/auth.ts', { workspaceAccess });
+  stubModule(t, '../server/db.ts', { getDb: () => ({ transaction, update }) });
+  stubModule(t, '../server/invitation-email.ts', { emailConfiguration: () => {}, publicOrigin: () => origin, sendInvitation });
+  const authPath = require.resolve('../app/api/auth/route.ts');
+  delete require.cache[authPath];
+  const auth = require(authPath);
+  const invitationPath = require.resolve('../app/api/invitations/route.ts');
+  const invitation = require(invitationPath);
+  t.after(() => {
+    delete require.cache[authPath];
+    delete require.cache[invitationPath];
+  });
+
+  for (const [route, body, status, check] of [
+    [auth, { action: 'setMember', email: 'colleague@example.test', role: 'Viewer' }, 200, () => assert.equal(roles.colleague, 'Viewer')],
+    [invitation, { action: 'revoke', id: invitationId }, 200, () => assert.ok(rows[0].revokedAt instanceof Date)],
+    [invitation, { action: 'resend', id: invitationId }, 201, () => assert.notEqual(rows[0].tokenHash, initialInvitation.tokenHash)],
+    [invitation, { action: 'invite', email: 'new@example.test', role: 'Member' }, 201, () => assert.equal(rows[1].email, 'new@example.test')],
+  ]) {
+    roles.actor = 'Admin';
+    roles.colleague = 'Member';
+    rows.splice(0, rows.length, { ...initialInvitation });
+    const path = route === auth ? '/api/auth' : '/api/invitations';
+    const post = () => route.POST(streamedRequest([encoder.encode(JSON.stringify(body))], { path }).request);
+    const sends = sendInvitation.mock.callCount();
+    const transactions = transaction.mock.callCount();
+    demoteOnTransaction = true;
+    assert.equal((await post()).status, 403, body.action);
+    assert.equal((await workspaceAccess.mock.calls.at(-1).result).role, 'Admin');
+    assert.equal(transaction.mock.callCount(), transactions + 1);
+    if (body.action === 'setMember') {
+      const lock = await tx.execute.mock.calls.at(-1).result;
+      assert.equal(lock.sql, 'select id from crm_workspaces where id=$1 for no key update');
+      assert.deepEqual(lock.params, [workspaceId]);
+    }
+    assert.deepEqual(roles, { actor: 'Member', colleague: 'Member' });
+    assert.deepEqual(rows, [initialInvitation]);
+    assert.equal(sendInvitation.mock.callCount(), sends);
+
+    demoteOnTransaction = false;
+    roles.actor = 'Admin';
+    assert.equal((await post()).status, status, body.action);
+    check();
+    assert.equal(sendInvitation.mock.callCount(), sends + (status === 201 ? 1 : 0));
+  }
+});
+
 test('request body reader preserves a UTF-8 character split across chunks with an empty chunk between them', async () => {
   const { readBodyText } = require('../server/request-body.ts');
   const bytes = encoder.encode('é');

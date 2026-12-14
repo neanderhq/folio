@@ -1,7 +1,7 @@
 import { randomBytes,createHash } from 'node:crypto';
 import { and,eq,sql,desc } from 'drizzle-orm';
 import { getDb } from '../../../server/db';
-import { AccessError,currentUser,sameOrigin,workspaceAccess } from '../../../server/auth';
+import { AccessError,currentUser,requireCurrentAdmin,sameOrigin,workspaceAccess } from '../../../server/auth';
 import { invitations,memberships,users,workspaces } from '../../../server/schema';
 import { emailConfiguration,publicOrigin,sendInvitation } from '../../../server/invitation-email';
 import { readBodyText } from '../../../server/request-body';
@@ -33,13 +33,17 @@ export async function POST(request:Request){try{
  }
  const access=await workspaceAccess(request);if(access.role!=='Admin')throw new AccessError('Only admins can manage invitations.',403);
  if(b.action==='revoke'){
-  if(typeof b.id!=='string'||!/^[0-9a-f-]{36}$/i.test(b.id))throw new AccessError('Choose an invitation.',400);
-  const rows=await db.update(invitations).set({revokedAt:new Date()}).where(and(eq(invitations.id,b.id),eq(invitations.workspaceId,access.workspaceId),sql`${invitations.acceptedAt} is null`)).returning();if(!rows.length)throw new AccessError('Pending invitation not found.',404);return json({ok:true});
+  const {id}=b;if(typeof id!=='string'||!/^[0-9a-f-]{36}$/i.test(id))throw new AccessError('Choose an invitation.',400);
+  await db.transaction(async tx=>{
+   await requireCurrentAdmin(tx,access,'Only admins can manage invitations.');
+   const rows=await tx.update(invitations).set({revokedAt:new Date()}).where(and(eq(invitations.id,id),eq(invitations.workspaceId,access.workspaceId),sql`${invitations.acceptedAt} is null`)).returning();if(!rows.length)throw new AccessError('Pending invitation not found.',404);
+  });return json({ok:true});
  }
  if(b.action!=='invite'&&b.action!=='resend')throw new AccessError('Choose a valid invitation action.',400);
  emailConfiguration();const origin=publicOrigin(),token=randomBytes(32).toString('base64url');
  const row=await db.transaction(async tx=>{
   await tx.execute(sql`select id from crm_workspaces where id=${access.workspaceId} for update`);
+  await requireCurrentAdmin(tx,access,'Only admins can manage invitations.');
   if(b.action==='resend'){
    if(typeof b.id!=='string'||!/^[0-9a-f-]{36}$/i.test(b.id))throw new AccessError('Choose an invitation.',400);
    const [prior]=await tx.select().from(invitations).where(and(eq(invitations.id,b.id),eq(invitations.workspaceId,access.workspaceId))).for('update');
