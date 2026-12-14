@@ -4,6 +4,7 @@ import { getDb } from './db';
 import { memberships, sessions, users, workspaces } from './schema';
 
 export type Role = 'Admin' | 'Member' | 'Viewer';
+type Tx = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
 import { AccessError } from './access-error';
 export { AccessError } from './access-error';
 import { publicOrigin } from './runtime-origin';
@@ -45,6 +46,11 @@ export async function workspaceAccess(request: Request, write = false) {
   if (!found.length) throw new AccessError('Workspace not found.', 404);
   if (write && found[0].role === 'Viewer') throw new AccessError('Viewers cannot change records.', 403);
   return { user, workspaceId, role: found[0].role as Role, workspaceName: found[0].name };
+}
+export async function requireCurrentAdmin(tx: Tx, { workspaceId, user }: Awaited<ReturnType<typeof workspaceAccess>>, message: string) {
+  const [acting] = await tx.select({ role: memberships.role }).from(memberships)
+    .where(and(eq(memberships.workspaceId, workspaceId), eq(memberships.userId, user.id))).for('share');
+  if (acting?.role !== 'Admin') throw new AccessError(message, 403);
 }
 export async function signOut(request: Request) {
   const token = tokenFrom(request);

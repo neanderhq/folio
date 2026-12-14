@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { and, eq, sql } from 'drizzle-orm';
-import { AccessError,currentUser,newSession,sameOrigin,sessionCookie,signOut,workspaceAccess } from '../../../server/auth';
+import { AccessError,currentUser,newSession,requireCurrentAdmin,sameOrigin,sessionCookie,signOut,workspaceAccess } from '../../../server/auth';
 import { verifiedIdentity } from '../../../server/managed-identity';
 import { getDb } from '../../../server/db';
 import { seedNewWorkspace } from '../../../server/demo-seed';
@@ -39,6 +39,7 @@ export async function POST(request:Request){try{
   const access=await workspaceAccess(request);if(access.role!=='Admin')throw new AccessError('Only admins can manage members.',403);const email=emailOf(b.email);if(!['Admin','Member','Viewer'].includes(String(b.role)))throw new AccessError('Choose a valid role.',400);
   await getDb().transaction(async tx=>{
    await tx.execute(sql`select id from crm_workspaces where id=${access.workspaceId} for update`);
+   await requireCurrentAdmin(tx,access,'Only admins can manage members.');
    const [target]=await tx.select({id:users.id,role:memberships.role}).from(users).innerJoin(memberships,and(eq(users.id,memberships.userId),eq(memberships.workspaceId,access.workspaceId))).where(eq(users.email,email)).limit(1);
    if(!target)throw new AccessError('Invite this colleague before changing their role.',404);
    if(target.role==='Admin'&&b.role!=='Admin'){const admins=await tx.select().from(memberships).where(and(eq(memberships.workspaceId,access.workspaceId),eq(memberships.role,'Admin')));if(admins.length<=1)throw new AccessError('Keep at least one workspace admin.',409)}
