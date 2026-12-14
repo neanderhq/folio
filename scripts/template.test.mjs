@@ -109,7 +109,7 @@ test('member and invitation writes require a current Admin after admission', asy
     return { returning: async () => changed };
   } }) });
   const tx = {
-    execute: async () => {},
+    execute: t.mock.fn(async query => dialect.sqlToQuery(query)),
     select: fields => ({ from: table => {
       if (table === memberships) return { where: condition => ({ for: async lock => {
         assert.equal(lock, 'share');
@@ -165,6 +165,11 @@ test('member and invitation writes require a current Admin after admission', asy
     assert.equal((await post()).status, 403, body.action);
     assert.equal((await workspaceAccess.mock.calls.at(-1).result).role, 'Admin');
     assert.equal(transaction.mock.callCount(), transactions + 1);
+    if (body.action === 'setMember') {
+      const lock = await tx.execute.mock.calls.at(-1).result;
+      assert.equal(lock.sql, 'select id from crm_workspaces where id=$1 for no key update');
+      assert.deepEqual(lock.params, [workspaceId]);
+    }
     assert.deepEqual(roles, { actor: 'Member', colleague: 'Member' });
     assert.deepEqual(rows, [initialInvitation]);
     assert.equal(sendInvitation.mock.callCount(), sends);

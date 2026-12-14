@@ -38,7 +38,8 @@ export async function POST(request:Request){try{
  if(b.action==='setMember'){
   const access=await workspaceAccess(request);if(access.role!=='Admin')throw new AccessError('Only admins can manage members.',403);const email=emailOf(b.email);if(!['Admin','Member','Viewer'].includes(String(b.role)))throw new AccessError('Choose a valid role.',400);
   await getDb().transaction(async tx=>{
-   await tx.execute(sql`select id from crm_workspaces where id=${access.workspaceId} for update`);
+   // Serialize role changes while allowing membership foreign-key checks.
+   await tx.execute(sql`select id from crm_workspaces where id=${access.workspaceId} for no key update`);
    await requireCurrentAdmin(tx,access,'Only admins can manage members.');
    const [target]=await tx.select({id:users.id,role:memberships.role}).from(users).innerJoin(memberships,and(eq(users.id,memberships.userId),eq(memberships.workspaceId,access.workspaceId))).where(eq(users.email,email)).limit(1);
    if(!target)throw new AccessError('Invite this colleague before changing their role.',404);
