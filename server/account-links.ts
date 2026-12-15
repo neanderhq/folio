@@ -1,5 +1,6 @@
 import { Compute, ExternalAccountClient, GoogleAuth, IdTokenClient, Impersonated } from "google-auth-library";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { AccessError } from "./access-error";
 import { authConfiguration } from "./managed-identity";
 
@@ -77,6 +78,13 @@ function workloadHeaders(audience: string) {
 export async function accountActionCode(purpose: "verify" | "reset", email: string) {
   let upstreamStatus:number|undefined;
   try {
+    const previewHelper = process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
+    if (previewHelper) {
+      const { requestPreviewAccountLink } = createRequire(previewHelper)(previewHelper) as {
+        requestPreviewAccountLink(purpose: "verify" | "reset", email: string): Promise<string | null>;
+      };
+      return await requestPreviewAccountLink(purpose, email);
+    }
     const url = endpoint();
     const headers = new Headers(await workloadHeaders(url));
     headers.set("Content-Type", "application/json");
