@@ -39,11 +39,12 @@ async function allowedList(request: Request, listId: unknown, write = false) {
   if (write && (access.role === 'Viewer' || (!creator && grant?.access !== 'Editor' && list.visibility !== 'shared'))) throw new AccessError('You cannot change this list.', 403);
   return { ...access, list, creator, grant };
 }
-async function recordFor(list: typeof crmLists.$inferSelect, value: unknown) {
+type Transaction = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
+async function recordFor(tx: Transaction, list: typeof crmLists.$inferSelect, value: unknown) {
   const id = Number(value);
   if (!Number.isSafeInteger(id) || id < 1) throw new AccessError('Choose a valid record.', 400);
   const table = list.objectType === 'company' ? companies : deals;
-  const [record] = await getDb().select().from(table).where(and(eq(table.id, id), eq(table.workspaceId, list.workspaceId))).limit(1);
+  const [record] = await tx.select().from(table).where(and(eq(table.id, id), eq(table.workspaceId, list.workspaceId))).limit(1);
   if (!record) throw new AccessError('Record not found in this workspace.', 404);
   return record;
 }
@@ -97,7 +98,7 @@ export async function POST(request: Request) { try {
   if (b.action === 'addEntry') {
     const [entry] = await db.transaction(async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${access.workspaceId}), 73921)`);
-      const record = await recordFor(context.list, b.recordId);
+      const record = await recordFor(tx, context.list, b.recordId);
       const existing = await tx.select({ id: crmListEntries.id }).from(crmListEntries).where(eq(crmListEntries.listId, context.list.id)).limit(500);
       if (existing.length >= 500) throw new AccessError('This list is limited to 500 entries.', 409);
       return tx.insert(crmListEntries).values({ listId: context.list.id, recordId: record.id }).onConflictDoNothing().returning();

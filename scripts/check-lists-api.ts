@@ -5,6 +5,8 @@ import { GET as crmGet, POST as crmPost } from '../app/api/crm/route';
 import { GET as listsGet, POST as listsPost, PATCH as listsPatch, DELETE as listsDelete } from '../app/api/lists/route';
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
+// Limit the route's pool so the lookup and insert must share the transaction client.
+process.env.FOLIO_TEST_SINGLE_DB_CLIENT = '1';
 const client = new Client({ connectionString: process.env.DATABASE_URL });
 const origin = process.env.FOLIO_APP_URL || 'http://localhost';
 const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -41,8 +43,11 @@ try {
   };
   const first = await makeList('Private process', 'private'), second = await makeList('Shared process', 'shared');
   const add = (listId: string, cookie = owner.cookie, workspaceId = owner.workspaceId, recordId = d.data.id) => call(listsPost, 'POST', { action: 'addEntry', listId, recordId }, cookie, workspaceId);
-  const a = await add(first), b = await add(second);
-  assert.equal(a.status, 201); assert.equal(b.status, 201);
+  const a = await add(first);
+  assert.equal(a.status, 201, 'A workspace deal can be added with one pool client');
+  assert.equal(a.data.entry.recordId, d.data.id);
+  const b = await add(second);
+  assert.equal(b.status, 201);
   assert.notEqual(a.data.entry.id, b.data.entry.id);
   assert.equal((await add(first)).status, 409);
   assert.equal((await call(listsGet, 'GET', undefined, viewer.cookie, owner.workspaceId, `?listId=${first}`)).status, 404);
@@ -54,7 +59,14 @@ try {
   assert.equal((await call(listsDelete, 'DELETE', { listId: second, entryId: b.data.entry.id }, viewer.cookie, owner.workspaceId)).status, 403);
   assert.equal((await call(listsPost, 'POST', { action: 'addEntry', listId: second, recordId: d.data.id }, outsider.cookie, outsider.workspaceId)).status, 404);
   const outsiderCompany = await call(crmPost, 'POST', { type: 'company', name: 'Outside company' }, outsider.cookie, outsider.workspaceId);
-  assert.equal((await add(first, owner.cookie, owner.workspaceId, outsiderCompany.data.id)).status, 404);
+  assert.equal(outsiderCompany.status, 201);
+  const outsiderPerson = await call(crmPost, 'POST', { type: 'person', name: 'Outside person', companyId: outsiderCompany.data.id }, outsider.cookie, outsider.workspaceId);
+  assert.equal(outsiderPerson.status, 201);
+  const outsiderDeal = await call(crmPost, 'POST', { type: 'deal', name: 'Outside deal', companyId: outsiderCompany.data.id, personId: outsiderPerson.data.id, stage: 'Lead', owner: 'Fixture', valueCents: 100 }, outsider.cookie, outsider.workspaceId);
+  assert.equal(outsiderDeal.status, 201);
+  assert.equal((await add(first, owner.cookie, owner.workspaceId, outsiderDeal.data.id)).status, 404);
+  const { rows } = await client.query('SELECT record_id FROM crm_list_entries WHERE list_id = $1', [first]);
+  assert.deepEqual(rows, [{ record_id: d.data.id }]);
   assert.equal((await call(listsPost, 'POST', { action: 'grant', listId: first, email: viewer.email, access: 'Reader' }, owner.cookie, owner.workspaceId)).status, 200);
   assert.equal((await call(listsGet, 'GET', undefined, viewer.cookie, owner.workspaceId, `?listId=${first}`)).status, 200);
   assert.equal((await call(listsPatch, 'PATCH', { listId: first, entryId: a.data.entry.id, stage: 'Done', note: 'Private' }, viewer.cookie, owner.workspaceId)).status, 403);
@@ -98,7 +110,7 @@ try {
   assert.equal((await call(listsGet, 'GET', undefined, owner.cookie, owner.workspaceId, `?listId=${first}`)).data.entries.length, 0);
   assert.equal((await call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId)).data.deals.some((x: any) => x.id === d.data.id), true);
   assert.equal((await call(listsGet, 'GET', undefined, owner.cookie, owner.workspaceId, `?listId=${second}`)).data.entries.length, 1);
-  console.log('Lists: private/shared access, grants, viewer denial, workspace isolation, unique entries, independent stages, saved view reload, and record-preserving removal passed.');
+  console.log('Lists: single-client adds, private/shared access, grants, viewer denial, workspace isolation, unique entries, independent stages, saved view reload, and record-preserving removal passed.');
 } finally {
   if (workspaces.length) {
     for (const table of ['crm_lists', 'tasks', 'notes', 'deals', 'people', 'companies']) await client.query(`DELETE FROM ${table} WHERE workspace_id = ANY($1::uuid[])`, [workspaces]);
