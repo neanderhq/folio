@@ -169,9 +169,9 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
     await stage.selectOption('Proposal');
     const correction = page.getByRole('dialog', { name: 'Complete stage change', exact: true });
     await correction.getByRole('alert').filter({ hasText: 'Required for Proposal: Qualification confirmed.' }).waitFor();
-    assert.equal(await correction.getByLabel('Stage', { exact: true }).inputValue(), 'Proposal');
+    assert.equal(await correction.getByRole('combobox', { name: /^Stage\b/ }).inputValue(), 'Proposal');
     await correction.getByLabel(/Value in currency units/).fill('0');
-    await correction.getByLabel('Qualification confirmed', { exact: true }).selectOption('false');
+    await correction.getByRole('combobox', { name: /^Qualification confirmed\b/ }).selectOption('false');
     await correction.getByRole('button', { name: 'Save changes', exact: true }).click();
     await correction.waitFor({ state: 'hidden' });
     await page.reload();
@@ -187,7 +187,7 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
     const owner = editor.getByLabel('Owner', { exact: true });
     const reason = editor.getByLabel('Lost reason', { exact: true });
     const save = editor.getByRole('button', { name: 'Save changes', exact: true });
-    await editor.getByLabel('Stage', { exact: true }).selectOption('Lost');
+    await editor.getByRole('combobox', { name: /^Stage\b/ }).selectOption('Lost');
     await owner.fill('Fictional revised owner');
     await reason.fill('Fictional budget deferred');
     await save.click();

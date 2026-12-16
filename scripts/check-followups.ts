@@ -59,8 +59,8 @@ async function main() {
   assert.equal(seed.status, 200);
   deal = { ...deal, version: seed.data.version };
   const transition = { type: 'deal', id: deal.id, version: deal.version, stage: 'Proposal' };
-  const qualificationValue = async () => (await call(fieldsGet, m)).data.values.find(
-    (row: { fieldId: string; recordId: number }) => row.fieldId === fieldId && row.recordId === deal.id)?.value;
+  const qualificationValue = async (recordId = deal.id) => (await call(fieldsGet, m)).data.values.find(
+    (row: { fieldId: string; recordId: number }) => row.fieldId === fieldId && row.recordId === recordId)?.value;
   assert.equal(await qualificationValue(), false);
   const rejected = await call(crmPatch, m, { ...transition, valueCents: 0, customValues: { [fieldId]: null } }, 'PATCH');
   assert.equal(rejected.status, 422);
@@ -87,6 +87,26 @@ async function main() {
   assert.equal((await call(crmPatch,m,{type:'deal',id:deal.id,version:deal.version,stage:'Proposal'},'PATCH')).status,200);
   assert.equal((await call(ruleGet,admin)).data.history.length,1);
   assert.equal(Number(await eventCount()), initialEvents + 1);
+
+  const survivor = await call(crmPost, admin, { type: 'deal', name: 'Qualified merge survivor', companyId: company.id,
+    personId: person.id, stage: 'Lead', owner: earlierProposal.data.owner, valueCents: earlierProposal.data.valueCents });
+  assert.equal(survivor.status, 201);
+  const sourceSeed = await call(fieldsPut, m, { objectType: 'deal', recordId: earlierProposal.data.id,
+    version: earlierProposal.data.version, values: { [fieldId]: false } }, 'PUT');
+  assert.equal(sourceSeed.status, 200);
+  assert.equal(await qualificationValue(earlierProposal.data.id), false);
+  assert.equal(await qualificationValue(survivor.data.id), undefined);
+  const qualifiedMerge = { ...merge, targetId: survivor.data.id };
+  const qualifiedPreview = await call(lifecyclePost, admin, { ...qualifiedMerge, action: 'previewMerge' });
+  assert.equal(qualifiedPreview.status, 200);
+  const merged = await call(lifecyclePost, admin, { ...qualifiedMerge, action: 'merge', snapshot: qualifiedPreview.data.snapshot,
+    resolutions: { name: 'target', stage: 'source' } });
+  assert.equal(merged.status, 200);
+  assert.equal(merged.data.targetId, survivor.data.id);
+  const activeDeals = (await call(crmGet, m)).data.deals;
+  assert.equal(activeDeals.find((row: { id: number }) => row.id === survivor.data.id)?.stage, 'Proposal');
+  assert.equal(await qualificationValue(survivor.data.id), false, 'The survivor retains the qualification copied from the source');
+
   assert.equal((await call(fieldsPatch, admin, { action: 'archive', id: fieldId }, 'PATCH')).status, 200);
   assert.deepEqual((await call(fieldsGet, m)).data.stageRequirements.Proposal, ['valueCents']);
   console.log('Stage requirements passed: Admin configuration, rejected Member move with no side effects, zero/false correction, stale/replayed moves, Viewer and workspace isolation.');
