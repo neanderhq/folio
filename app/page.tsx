@@ -53,16 +53,35 @@ export default function Home(){
  const [stageDrafts,setStageDrafts]=useState<Record<number,string>>({});
  const sessionChannel = useRef<BroadcastChannel | null>(null);
  const accountRequest = useRef(0);
+ const closeWorkspaceEditors = useCallback(() => {
+  setTarget(null);
+  setIntakeOpen(false);
+  setCreateType(null);
+  setCsvOpen(false);
+  setSettingsOpen(false);
+  setLostDealId(null);
+  setLostReasonDraft('');
+  setStageDrafts({});
+  setForm(initial);
+  setCustomDraft({});
+  setNote('');
+  setTask('');
+  setDue('');
+  setTaskAssignee('');
+  setNotice('');
+  setError('');
+  setSaving(false);
+ }, []);
  const clearSession = useCallback(() => {
   accountRequest.current++;
   accountGeneration.current++;
   currentAccountId.current = null;
   retainIntakeDrafts(null);
   setAccount(null);
-  setIntakeOpen(false);
   setWorkspaceId('');
   setLoadedScope('');
- }, []);
+  closeWorkspaceEditors();
+ }, [closeWorkspaceEditors]);
  const refreshAccount = useCallback(async () => {
   const request = ++accountRequest.current;
   try {
@@ -79,6 +98,7 @@ export default function Home(){
     currentAccountId.current = next.user.id;
     accountGeneration.current++;
     setLoadedScope('');
+    closeWorkspaceEditors();
    }
    retainIntakeDrafts(next.user.id);
    setAccount(next);
@@ -91,7 +111,7 @@ export default function Home(){
   } catch {
    if (request === accountRequest.current) setAccount(null);
   }
- }, [clearSession]);
+ }, [clearSession, closeWorkspaceEditors]);
  useEffect(() => {
   void refreshAccount();
   if (typeof BroadcastChannel !== 'function') return;
@@ -146,7 +166,7 @@ export default function Home(){
   void load();
  }, [load, workspaceScope]);
  async function mutate(method:'POST'|'PATCH'|'DELETE',body:object,success:string){setSaving(true);setError('');setNotice('');try{const r=await fetch('/api/crm',{method,headers:{'Content-Type':'application/json','x-workspace-id':workspaceId},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Save failed.');await load();setNotice(success);return j;}catch(e){setError(e instanceof Error?e.message:'Save failed.');return null;}finally{setSaving(false)}}
- const activeWorkspace=account?.workspaces.find(w=>w.id===workspaceId),canWrite=activeWorkspace?.role!=='Viewer';
+ const activeWorkspace=account?.workspaces.find(w=>w.id===workspaceId),canWrite=!!activeWorkspace&&activeWorkspace.role!=='Viewer';
  async function authAction(action: string, body: object) {
   setError('');
   const response = await fetch('/api/auth', {
@@ -196,18 +216,18 @@ export default function Home(){
  {target.type==='deal'&&<><div className="detailrow"><span>Company</span><AppButton className="textlink" onClick={()=>open('company',(details as Deal).companyId)}>{company((details as Deal).companyId)?.name}</AppButton></div><div className="detailrow"><span>Person</span><AppButton className="textlink" onClick={()=>open('person',(details as Deal).personId)}>{person((details as Deal).personId)?.name}</AppButton></div><div className="detailrow"><span>Owner label</span><strong>{(details as Deal).owner}</strong></div><div className="detailrow"><span>Value · {(details as Deal).currency}</span><strong>{money((details as Deal).valueCents,(details as Deal).currency)}</strong></div><label className="field">Pipeline stage<select disabled={saving||!canWrite} value={stageDrafts[target.id]??(details as Deal).stage} onChange={e=>void moveDeal(target.id,e.target.value)} >{STAGES.map(s=><option key={s}>{s}</option>)}</select></label>{stageDrafts[target.id]&&<AppButton className="textlink" disabled={saving} onClick={()=>void moveDeal(target.id,stageDrafts[target.id])}>Retry selected stage</AppButton>}{(details as Deal).lostReason&&<p>Lost reason: {(details as Deal).lostReason}</p>}{(details as Deal).wonClosedAt&&<p>Won on {new Date((details as Deal).wonClosedAt!).toLocaleString()}</p>}</>}
  {target.type==='deal'&&canWrite&&<IntakeHandoff key={`intake-${workspaceId}-${target.id}`} workspaceId={workspaceId} dealId={target.id} userId={account.user.id} admin={activeWorkspace?.role==='Admin'} members={members} tasks={data.tasks} onSaved={load}/>}
  <CustomRecordFields key={`fields-${workspaceId}-${target.type}-${target.id}`} type={target.type} id={target.id} version={details.version} workspaceId={workspaceId} data={fieldData} canWrite={!!canWrite} onSaved={load}/>{canWrite&&<RecordEditor key={`editor-${workspaceId}-${target.type}-${target.id}`} type={target.type} record={details} workspaceId={workspaceId} companies={data.companies} people={data.people} canWrite={!!canWrite} onSaved={load} onRefresh={load}/>}{canWrite&&<RecordLifecycle key={`lifecycle-${workspaceId}-${target.type}-${target.id}`} workspaceId={workspaceId} type={target.type} record={details} records={target.type==='company'?data.companies:target.type==='person'?data.people:data.deals} onChanged={load} onRemoved={()=>{setTarget(null);const url=new URL(window.location.href);url.searchParams.delete('recordType');url.searchParams.delete('recordId');window.history.replaceState(null,'',url)}} onMerged={id=>open(target.type,id)}/>}</section><section className="panel activity"><AttioTabs ariaLabel="Record activity" tabs={[{id:'notes',label:'Notes',icon:'note'},{id:'tasks',label:'Tasks',icon:'task'},{id:'history',label:'Activity',icon:'activity'}]} active={detailTab} onChange={setDetailTab}/><div hidden={detailTab!=='notes'}><h2>Notes</h2>{data.notes.filter(n=>n.targetType===target.type&&n.targetId===target.id).map(n=><div className="activityitem" key={n.id}><p>{n.body}</p><small>{new Date(n.createdAt).toLocaleString()}</small>{canWrite&&<RecordEditor key={`${workspaceId}-note-${n.id}`} type="note" record={n} workspaceId={workspaceId} companies={data.companies} people={data.people} canWrite={!!canWrite} onSaved={load} onRefresh={load}/>}<RecordHistory type="note" id={n.id} version={n.version} workspaceId={workspaceId}/>{canWrite&&<AppButton aria-label="Delete note" onClick={()=>void mutate('DELETE',{type:'note',id:n.id,version:n.version},'Note removed.')}>Remove</AppButton>}</div>)}{!data.notes.some(n=>n.targetType===target.type&&n.targetId===target.id)&&<p className="muted">No notes yet.</p>}{canWrite&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('POST',{type:'note',targetType:target.type,targetId:target.id,body:note},'Note saved.'))setNote('')}}><label className="field">Add a note<AppTextarea required maxLength={2000} value={note} onChange={e=>setNote(e.target.value)} placeholder="Add context for the team"/></label><AppButton className="primary" disabled={saving||!canWrite}>{saving?'Saving…':'Save note'}</AppButton></form>}</div><div hidden={detailTab!=='tasks'}><h2>Tasks</h2>{data.tasks.filter(t=>t.targetType===target.type&&t.targetId===target.id).map(t=><TaskItem key={`${workspaceId}-${t.id}`} task={t} members={members} workspaceId={workspaceId} canWrite={!!canWrite} recordName={recordName} openRecord={open} onSaved={load}/>)}{!data.tasks.some(t=>t.targetType===target.type&&t.targetId===target.id)&&<p className="muted">No tasks yet.</p>}{canWrite&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('POST',{type:'task',targetType:target.type,targetId:target.id,title:task,dueDate:due,assigneeId:taskAssignee},'Task saved.')){setTask('');setDue('');setTaskAssignee('')}}}><label className="field">Task title<AppInput required maxLength={160} value={task} onChange={e=>setTask(e.target.value)}/></label><label className="field">Due date · optional<AppInput type="date" value={due} onChange={e=>setDue(e.target.value)}/></label><label className="field">Assigned to<select value={taskAssignee} onChange={e=>setTaskAssignee(e.target.value)}><option value="">Unassigned</option>{members.map(member=><option key={member.id} value={member.id}>{member.email}</option>)}</select></label><AppButton className="primary" disabled={saving||!canWrite}>{saving?'Saving…':'Add task'}</AppButton></form>}</div>{target.type!=='deal'&&<RecordMail key={`mail-${workspaceId}-${target.type}-${target.id}`} workspaceId={workspaceId} type={target.type} id={target.id} openRecord={open}/>}<div hidden={detailTab!=='history'}>{target.type==='deal'&&<DealHistory workspaceId={workspaceId} dealId={target.id} stage={(details as Deal).stage}/>}<RecordHistory type={target.type} id={target.id} version={details.version} workspaceId={workspaceId}/><LifecycleHistory workspaceId={workspaceId} type={target.type} id={target.id} version={details.version}/></div></section></div></>}</div></Dialog>
- <Dialog open={lostDealId!==null} onClose={()=>{if(lostDealId!==null)setStageDrafts(current=>{const next={...current};delete next[lostDealId];return next});setLostDealId(null)}} title="Mark deal as lost"><form className="create" onSubmit={async e=>{e.preventDefault();const deal=data.deals.find(d=>d.id===lostDealId);if(!deal)return;const saved=await mutate('PATCH',{type:'deal',id:deal.id,version:deal.version,stage:'Lost',lostReason:lostReasonDraft},'Stage updated.');if(saved){setStageDrafts(current=>{const next={...current};delete next[deal.id];return next});setLostDealId(null)}}}><p className="muted">A Lost deal requires a reason. This is saved with its stage history.</p><label className="field">Lost reason<AppInput required maxLength={500} value={lostReasonDraft} onChange={e=>setLostReasonDraft(e.target.value)}/></label>{error&&<p role="alert" className="alert">{error}</p>}<AppButton className="primary" disabled={saving}>{saving?'Saving…':'Mark as lost'}</AppButton></form></Dialog>
- <Dialog open={intakeOpen} onClose={()=>setIntakeOpen(false)} title="Lead intake">
+ <Dialog open={workspaceReady&&canWrite&&lostDealId!==null} onClose={()=>{if(lostDealId!==null)setStageDrafts(current=>{const next={...current};delete next[lostDealId];return next});setLostDealId(null)}} title="Mark deal as lost"><form className="create" onSubmit={async e=>{e.preventDefault();const deal=data.deals.find(d=>d.id===lostDealId);if(!deal)return;const saved=await mutate('PATCH',{type:'deal',id:deal.id,version:deal.version,stage:'Lost',lostReason:lostReasonDraft},'Stage updated.');if(saved){setStageDrafts(current=>{const next={...current};delete next[deal.id];return next});setLostDealId(null)}}}><p className="muted">A Lost deal requires a reason. This is saved with its stage history.</p><label className="field">Lost reason<AppInput required maxLength={500} value={lostReasonDraft} onChange={e=>setLostReasonDraft(e.target.value)}/></label>{error&&<p role="alert" className="alert">{error}</p>}<AppButton className="primary" disabled={saving}>{saving?'Saving…':'Mark as lost'}</AppButton></form></Dialog>
+ <Dialog open={workspaceReady&&canWrite&&intakeOpen} onClose={()=>setIntakeOpen(false)} title="Lead intake">
  {intakeOpen&&canWrite&&workspaceReady&&<LeadIntake key={`${account.user.id}-${workspaceId}`} workspaceId={workspaceId} userId={account.user.id} companies={data.companies} people={data.people} members={members} fields={fieldData.fields} onSaved={async id=>{await load();if(currentWorkspaceId.current===workspaceId&&currentAccountId.current===accountId){setIntakeOpen(false);setSection('Deals');open('deal',id)}}}/>}
  </Dialog>
- <Dialog open={!!createType} onClose={()=>setCreateType(null)} title={`New ${createType||'record'}`}>
+ <Dialog open={workspaceReady&&canWrite&&!!createType} onClose={()=>setCreateType(null)} title={`New ${createType||'record'}`}>
  {error&&<p className="alert" role="alert">{error}</p>}
  {createType==='company'&&<form className="create" onSubmit={e=>void create(e,'company')}><h2>Add company</h2><div className="formgrid"><label className="field">Company name<AppInput required maxLength={120} value={form.name} onChange={e=>fields('name',e.target.value)}/></label><label className="field">Domain · optional for manual entry<AppInput maxLength={253} placeholder="example.com" value={form.domain} onChange={e=>fields('domain',e.target.value)}/></label><label className="field">Description · optional<AppInput maxLength={500} value={form.description} onChange={e=>fields('description',e.target.value)}/></label></div><CreationFields type="company" fields={fieldData.fields} values={customDraft} change={(id,value)=>setCustomDraft(old=>({...old,[id]:value}))}/><AppButton className="primary" disabled={saving||!canWrite}>{saving?'Saving…':'Create company'}</AppButton></form>}
  {createType==='person'&&<form className="create" onSubmit={e=>void create(e,'person')}><h2>Add person</h2><div className="formgrid"><label className="field">Person name<AppInput required maxLength={120} value={form.name} onChange={e=>fields('name',e.target.value)}/></label><label className="field">Company<select required value={form.companyId} onChange={e=>fields('companyId',e.target.value)}><option value="">Choose company</option>{data.companies.map(c=><option value={c.id} key={c.id}>{c.name}</option>)}</select></label><label className="field">Email · optional<AppInput type="email" maxLength={254} value={form.email} onChange={e=>fields('email',e.target.value)}/></label></div><CreationFields type="person" fields={fieldData.fields} values={customDraft} change={(id,value)=>setCustomDraft(old=>({...old,[id]:value}))}/><AppButton className="primary" disabled={saving||!canWrite||!data.companies.length}>{saving?'Saving…':'Create person'}</AppButton></form>}
  {createType==='deal'&&<form className="create" onSubmit={e=>void create(e,'deal')}><h2>Add deal</h2><div className="formgrid"><label className="field">Deal name<AppInput required maxLength={120} value={form.name} onChange={e=>fields('name',e.target.value)}/></label><label className="field">Company<select required value={form.companyId} onChange={e=>fields('companyId',e.target.value)}><option value="">Choose company</option>{data.companies.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label className="field">Person at company<select required value={form.personId} onChange={e=>fields('personId',e.target.value)}><option value="">Choose person</option>{data.people.filter(p=>String(p.companyId)===form.companyId).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label className="field">Stage<select value={form.stage} onChange={e=>fields('stage',e.target.value)}>{STAGES.map(s=><option key={s}>{s}</option>)}</select></label><label className="field">Currency<select value={form.currency} onChange={e=>fields('currency',e.target.value)}>{CURRENCIES.map(c=><option key={c}>{c}</option>)}</select></label>{form.stage==='Lost'&&<label className="field">Lost reason<AppInput required maxLength={500} value={form.lostReason} onChange={e=>fields('lostReason',e.target.value)}/></label>}<label className="field">Owner label<AppInput required maxLength={80} value={form.owner} onChange={e=>fields('owner',e.target.value)} placeholder="e.g. Sam"/></label><label className="field">Value in currency units<AppInput required type="number" min="0" max="21474836.47" step="0.01" value={form.value} onChange={e=>fields('value',e.target.value)}/></label></div><CreationFields type="deal" fields={fieldData.fields} values={customDraft} change={(id,value)=>setCustomDraft(old=>({...old,[id]:value}))}/><AppButton className="primary" disabled={saving||!canWrite||!data.people.length}>{saving?'Saving…':'Create deal'}</AppButton></form>}
  </Dialog>
- <Dialog open={csvOpen} onClose={()=>setCsvOpen(false)} title="Import / export CSV" wide><CsvSection key={`${workspaceId}-${section}`} type={section==='People'?'people':'companies'} workspaceId={workspaceId} canWrite={!!canWrite} onImported={load}/></Dialog>
- <Dialog open={settingsOpen} onClose={()=>setSettingsOpen(false)} title="Workspace settings">
+ <Dialog open={workspaceReady&&csvOpen} onClose={()=>setCsvOpen(false)} title="Import / export CSV" wide><CsvSection key={`${workspaceId}-${section}`} type={section==='People'?'people':'companies'} workspaceId={workspaceId} canWrite={!!canWrite} onImported={load}/></Dialog>
+ <Dialog open={workspaceReady&&settingsOpen} onClose={()=>setSettingsOpen(false)} title="Workspace settings">
  {error&&<p className="alert" role="alert">{error}</p>}{notice&&<p className="success" role="status">{notice}</p>}
  <p className="muted">{account.user.email} · {activeWorkspace?.role}</p>
  <label className="field">Workspace<select value={workspaceId} onChange={e=>{setWorkspaceId(e.target.value);setTarget(null);setNotice('');setError('');setCreateType(null);setCsvOpen(false);const url=new URL(window.location.href);url.searchParams.set('workspace',e.target.value);url.searchParams.delete('list');url.searchParams.delete('recordType');url.searchParams.delete('recordId');window.history.replaceState(null,'',url)}}>{account.workspaces.map(w=><option key={w.id} value={w.id}>{w.name} · {w.role}</option>)}</select></label>
