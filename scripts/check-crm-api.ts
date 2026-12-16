@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import { Client } from 'pg';
 import { GET as crmGet, POST as crmPost, PATCH as crmPatch, DELETE as crmDelete } from '../app/api/crm/route';
 import { GET as authGet, POST as authPost } from './support/auth-fixture';
+import { GET as productivityGet } from '../app/api/productivity/route';
+import { randomUUID } from 'node:crypto';
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
 const client = new Client({ connectionString: process.env.DATABASE_URL });
 const origin = process.env.FOLIO_APP_URL || 'http://localhost';
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
-async function call(handler: (request: Request) => Promise<Response>, method: Method, body?: object, cookie = '', workspaceId = '') {
+async function call(handler: (request: Request) => Promise<Response>, method: Method, body?: object, cookie = '', workspaceId = '', query = '') {
   const headers: Record<string,string> = { ...(body ? { origin, 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}), ...(workspaceId ? { 'x-workspace-id': workspaceId } : {}) };
-  const response = await handler(new Request(`${origin}/api/${handler === authGet || handler === authPost ? 'auth' : 'crm'}`, { method, headers, body: body ? JSON.stringify(body) : undefined }));
+  const response = await handler(new Request(`${origin}/api/${handler === authGet || handler === authPost ? 'auth' : 'crm'}${query}`, { method, headers, body: body ? JSON.stringify(body) : undefined }));
   return { response, data: await response.json() as Record<string,any> };
 }
 async function main() {
@@ -77,6 +79,63 @@ try {
   assert.equal((await call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId)).data.people.length, 1);
   const noOrigin = await crmPost(new Request(`${origin}/api/crm`, { method: 'POST', headers: { cookie: owner.cookie, 'x-workspace-id': owner.workspaceId }, body: JSON.stringify({ type: 'company', name: 'No origin' }) }));
   assert.equal(noOrigin.status, 403);
+
+  const intake = { type: 'intake', requestId: randomUUID(), name: 'Fictional clinic intake', companyName: 'Fictional clinic',
+    domain: 'fictional-clinic.example.test', personName: 'Fictional lead', email: 'lead@example.test', assigneeId: users[1], dueDate: '2027-03-05' };
+  const submit = (body = intake) => call(crmPost, 'POST', body, owner.cookie, owner.workspaceId);
+  const read = (id: number) => call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId, `?intake=${id}`);
+  const [first, retry] = await Promise.all([submit(), submit()]);
+  assert.deepEqual([first.response.status, retry.response.status].sort(), [200, 201]);
+  assert.deepEqual(first.data, retry.data);
+  assert.equal((await submit({ ...intake, name: 'Changed replay' })).response.status, 409);
+  assert.equal((await submit({ ...intake, requestId: randomUUID(), companyName: 'Rolled back', domain: 'rollback.example.test' })).response.status, 409);
+  const reopened = await call(crmGet, 'GET', undefined, viewer.cookie, owner.workspaceId);
+  const linked = reopened.data.deals.find((item: any) => item.id === first.data.dealId);
+  assert.equal(linked.companyId, first.data.companyId);
+  assert.equal(linked.personId, first.data.personId);
+  assert.equal(reopened.data.companies.some((item: any) => item.name === 'Rolled back'), false);
+  const queue = reopened.data.tasks.filter((item: any) => item.targetId === linked.id);
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].assigneeId, users[1]);
+  assert.equal(queue[0].dueDate, intake.dueDate);
+  const inbox = () => call(productivityGet, 'GET', undefined, viewer.cookie, owner.workspaceId);
+  assert.ok((await inbox()).data.notifications.some((item: any) => item.taskId === first.data.taskId));
+  const existing = { ...intake, companyId: linked.companyId, personId: linked.personId };
+  const takeover = await submit({ ...existing, requestId: randomUUID(), name: 'Takeover lead' });
+  const completed = await submit({ ...existing, requestId: randomUUID(), name: 'Completed lead' });
+  assert.equal(takeover.response.status, 201);
+  assert.equal(completed.response.status, 201);
+  const complete = (id: number, version: number, done: boolean) => call(crmPatch, 'PATCH', { type: 'task', id, version, done }, viewer.cookie, owner.workspaceId);
+  const done = await complete(completed.data.taskId, 1, true);
+  assert.equal(done.response.status, 200);
+  const manual = await call(crmPost, 'POST', { type: 'task', targetType: 'deal', targetId: linked.id, title: 'Lead intake follow-up' }, owner.cookie, owner.workspaceId);
+  assert.equal(manual.response.status, 201);
+  for (const [id, outcome] of [[linked.id, 'Booked'], [takeover.data.dealId, 'Taken over'], [completed.data.dealId, 'Booked']] as const) {
+    const patch = { type: 'intake', id, outcome, reason: 'Fictional handoff confirmed' };
+    const handoff = await call(crmPatch, 'PATCH', patch, viewer.cookie, owner.workspaceId);
+    assert.equal(handoff.response.status, 200);
+    assert.equal(handoff.data.outcome, outcome);
+    assert.equal(handoff.data.resolvedBy, users[1]);
+    assert.equal(Boolean(handoff.data.cancelledAt), id !== completed.data.dealId);
+    assert.deepEqual((await read(id)).data, handoff.data);
+    assert.deepEqual((await call(crmPatch, 'PATCH', patch, viewer.cookie, owner.workspaceId)).data, handoff.data);
+  }
+  assert.equal((await submit()).data.outcome, 'Booked');
+  assert.equal((await complete(completed.data.taskId, done.data.version, false)).response.status, 409);
+  const after = (await call(crmGet, 'GET', undefined, viewer.cookie, owner.workspaceId)).data.tasks;
+  assert.deepEqual(after.find((item: any) => item.id === manual.data.id), manual.data);
+  assert.deepEqual(after.find((item: any) => item.id === completed.data.taskId), done.data);
+  assert.ok(!after.some((item: any) => [first.data.taskId, takeover.data.taskId].includes(item.id)));
+  assert.ok(!(await inbox()).data.notifications.some((item: any) => item.taskId === first.data.taskId));
+  const reassign = { type: 'task', id: completed.data.taskId, version: done.data.version, assigneeId: users[0] };
+  assert.equal((await call(crmPatch, 'PATCH', reassign, viewer.cookie, viewer.workspaceId)).response.status, 404);
+  assert.equal((await call(crmGet, 'GET', undefined, viewer.cookie, viewer.workspaceId, `?intake=${linked.id}`)).response.status, 404);
+  assert.equal((await call(crmPost, 'POST', existing, viewer.cookie, viewer.workspaceId)).response.status, 404);
+  assert.equal((await call(authPost, 'POST', { action: 'setMember', email: emails[1], role: 'Viewer' }, owner.cookie, owner.workspaceId)).response.status, 200);
+  assert.equal((await call(crmPost, 'POST', intake, viewer.cookie, owner.workspaceId)).response.status, 403);
+  assert.equal((await call(crmPatch, 'PATCH', reassign, viewer.cookie, owner.workspaceId)).response.status, 403);
+  assert.equal((await call(crmGet, 'GET', undefined, viewer.cookie, owner.workspaceId, `?intake=${linked.id}`)).response.status, 403);
+  assert.equal((await submit({ ...existing, requestId: randomUUID() })).response.status, 409);
   console.log('Anonymous denial, sign-in, workspace isolation, Admin/Member/Viewer roles, and link isolation passed.');
 } finally {
   if (workspaces.length) {

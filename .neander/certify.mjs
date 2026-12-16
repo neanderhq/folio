@@ -100,6 +100,40 @@ try {
   } finally {
     await request('/api/crm', 200, 'DELETE', { type: 'note', id: note.id, version: note.version });
   }
+  const crm = async (status, method = 'GET', body, query = '') => (await request('/api/crm' + query, status, method, body)).json();
+  for (const outcome of ['Booked', 'Taken over']) {
+    const input = { type: 'intake', requestId: randomUUID(), companyId: company.id, personName: 'Fictional prospect',
+      name: 'Certification intake ' + outcome, assigneeId: profile.user.id, dueDate: new Date().toISOString().slice(0, 10) };
+    const intake = await crm(201, 'POST', input);
+    assert.deepEqual(await crm(200, 'POST', input), intake, 'Replay returns the same intake');
+    const saved = await crm(200);
+    const deal = saved.deals.find(item => item.id === intake.dealId);
+    assert.equal(deal?.companyId, company.id, 'Persist deal at the selected company');
+    assert.ok(saved.people.some(item => item.id === deal.personId && item.companyId === company.id), 'Persist the linked prospect');
+    const queue = saved.tasks.filter(item => item.targetType === 'deal' && item.targetId === deal.id);
+    assert.equal(queue.length, 1, 'Exactly one persisted intake reminder');
+    assert.equal(queue[0].assigneeId, profile.user.id, 'Owner queue includes the reminder');
+    assert.equal(queue[0].dueDate, input.dueDate);
+    let manual = await crm(201, 'POST', { type: 'task', targetType: 'deal', targetId: deal.id, title: 'Fictional manual task' });
+    if (outcome === 'Taken over') manual = await crm(200, 'PATCH', { type: 'task', id: manual.id, version: manual.version, done: true });
+    const patch = { type: 'intake', id: deal.id, outcome, reason: 'Fictional staging handoff' };
+    const handoff = await crm(200, 'PATCH', patch);
+    assert.ok(handoff.cancelledAt, 'Cancel the pending intake reminder');
+    assert.equal(handoff.outcome, outcome);
+    assert.equal(handoff.reason, patch.reason);
+    assert.deepEqual(await crm(200, 'GET', undefined, '?intake=' + deal.id), handoff);
+    assert.deepEqual(await crm(200, 'PATCH', patch), handoff);
+    assert.deepEqual(await crm(200, 'POST', input), handoff);
+    const remaining = (await crm(200)).tasks.filter(item => item.targetType === 'deal' && item.targetId === deal.id);
+    assert.deepEqual(remaining, [manual], 'Handoff and replay preserve the manual task and suppress the intake reminder');
+    const other = await (await request('/api/auth', 201, 'POST', { action: 'createWorkspace', name: 'Fictional isolated workspace' })).json();
+    workspaceId = other.workspace.id;
+    await crm(404, 'GET', undefined, '?intake=' + deal.id);
+    await crm(404, 'POST', input);
+    await crm(404, 'PATCH', { type: 'task', id: intake.taskId, version: 1, assigneeId: profile.user.id });
+    workspaceId = workspace.id;
+  }
+  reference += '; lead intake replay and both handoff outcomes';
 } finally {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
 }

@@ -21,10 +21,10 @@ export async function GET(request: Request) {
     const [members, inbox, unreadTargets] = await Promise.all([
       db.select({ id: users.id, email: users.email, role: memberships.role }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.workspaceId, workspaceId)).orderBy(users.email),
       db.select({ id: notifications.id, kind: notifications.kind, taskId: tasks.id, taskTitle: tasks.title, targetType: tasks.targetType, targetId: tasks.targetId, createdAt: notifications.createdAt, readAt: notifications.readAt })
-        .from(notifications).innerJoin(tasks, and(eq(tasks.id, notifications.taskId), eq(tasks.workspaceId, workspaceId)))
+        .from(notifications).innerJoin(tasks, and(eq(tasks.id, notifications.taskId), eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt)))
         .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, user.id)))
         .orderBy(desc(notifications.createdAt), desc(notifications.id)).limit(200),
-      db.select({ targetType: tasks.targetType, targetId: tasks.targetId }).from(notifications).innerJoin(tasks, and(eq(tasks.id, notifications.taskId), eq(tasks.workspaceId, workspaceId)))
+      db.select({ targetType: tasks.targetType, targetId: tasks.targetId }).from(notifications).innerJoin(tasks, and(eq(tasks.id, notifications.taskId), eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt)))
         .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, user.id), isNull(notifications.readAt))),
     ]);
     const visible = await activeRecordIds(workspaceId);

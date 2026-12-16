@@ -15,7 +15,7 @@ export async function GET(request: Request) { try {
   const db = getDb();
   const [dealRows, taskRows] = await Promise.all([
     db.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).limit(501),
-    db.select().from(tasks).where(eq(tasks.workspaceId, workspaceId)).limit(501),
+    db.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt))).limit(501),
   ]);
   if (dealRows.length > 500 || taskRows.length > 500) throw new AccessError('Reports require a workspace below the 500-record limit.', 409);
   const visible = await activeRecordIds(workspaceId);

@@ -4,7 +4,7 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import { Pool } from 'pg';
 import { DELETE, PATCH, POST } from '../app/api/crm/route';
 import { checkCrmWriteBudget } from '../server/crm-write-budget';
-import { companies, memberships, sessions, tasks } from '../server/schema';
+import { companies, leadIntakes, memberships, sessions, tasks } from '../server/schema';
 
 test('CRM write budgets are isolated by workspace and reset after expiry', () => {
   const first = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -54,6 +54,7 @@ test('CRM write routes share a budget within each authorized workspace', async t
     assert.ok(workspaceId, 'Expected a workspace-scoped CRM query');
     if (usesTable(companies) && operation === 'select') return { rows: [[1]] };
 
+    if (usesTable(leadIntakes) && operation === 'select') return { rows: [] };
     assert.ok(usesTable(tasks), 'Expected a task query');
     if (operation === 'select' && !text.includes('for update')) return { rows: [] };
     if (operation === 'update') updatedTaskVersion++;

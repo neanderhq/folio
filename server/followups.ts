@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { AccessError } from './auth';
 import { getDb } from './db';
 import { followupExecutions, followupRules, memberships, notifications, tasks } from './schema';
@@ -18,9 +18,10 @@ export function ruleInput(b: Record<string, unknown>) {
   try { new Intl.DateTimeFormat('en', { timeZone }).format(); } catch { throw new AccessError('Choose a valid IANA timezone.', 400); }
   return { name, title, timeZone, stage: b.stage as string, offsetDays: b.offsetDays as number, enabled: b.enabled, assigneeId: b.assigneeId };
 }
-export async function writableAssignee(tx: Tx, workspaceId: string, userId: string) {
+export async function writableAssignee(tx: Tx, workspaceId: string, userId: string, error = new AccessError('Follow-up assignee must be a current Admin or Member. Ask an Admin to correct the rule, then retry the stage change.', 409)) {
   const [m] = await tx.select().from(memberships).where(and(eq(memberships.workspaceId, workspaceId), eq(memberships.userId, userId))).for('share').limit(1);
-  if (!m || !['Admin', 'Member'].includes(m.role)) throw new AccessError('Follow-up assignee must be a current Admin or Member. Ask an Admin to correct the rule, then retry the stage change.', 409);
+  if (!m || !['Admin', 'Member'].includes(m.role)) throw error;
+  return m.role;
 }
 export function dueDate(now: Date, timeZone: string, offsetDays: number) {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
@@ -30,7 +31,7 @@ export function dueDate(now: Date, timeZone: string, offsetDays: number) {
 export async function runFollowups(tx: Tx, workspaceId: string, actorId: string, dealId: number, stage: string, stageEventId: number, now: Date) {
   const rules = await tx.select().from(followupRules).where(and(eq(followupRules.workspaceId, workspaceId), eq(followupRules.stage, stage), eq(followupRules.enabled, true))).orderBy(followupRules.id);
   if (!rules.length) return;
-  const [{ count }] = await tx.select({ count: sql<number>`count(*)::int` }).from(tasks).where(eq(tasks.workspaceId, workspaceId));
+  const [{ count }] = await tx.select({ count: sql<number>`count(*)::int` }).from(tasks).where(and(eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt)));
   if (count + rules.length > 500) throw new AccessError('Stage not saved: follow-ups would exceed the 500-task limit. Remove completed tasks or disable a rule, then retry.', 409);
   for (const rule of rules) {
     await writableAssignee(tx, workspaceId, rule.assigneeId);

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { getDb } from './db';
-import { companies, people, deals, dealStageEvents, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordLifecycleEvents } from './schema';
+import { companies, people, deals, dealStageEvents, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordLifecycleEvents, leadIntakes } from './schema';
 
 export type RecordType = 'company' | 'person' | 'deal';
 export type Resolution = 'source' | 'target';
@@ -170,6 +170,11 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
       }
     }
     if (type === 'deal') {
+      const intakes = await tx.select({ dealId: leadIntakes.dealId }).from(leadIntakes)
+        .where(and(eq(leadIntakes.workspaceId, workspaceId), inArray(leadIntakes.dealId, [sourceId, targetId])));
+      if (intakes.length > 1) throw new LifecycleError('Both deals have a lead intake history and must remain separate.', 409);
+      if (intakes[0]?.dealId === sourceId) await tx.update(leadIntakes).set({ dealId: targetId })
+        .where(and(eq(leadIntakes.workspaceId, workspaceId), eq(leadIntakes.dealId, sourceId)));
       const company = await getRecord(tx, workspaceId, 'company', Number(selected.companyId)); active(company);
       const person = await getRecord(tx, workspaceId, 'person', Number(selected.personId)); active(person);
       if ((person as typeof people.$inferSelect).companyId !== selected.companyId) throw new LifecycleError('The selected person must belong to the selected company.', 409);
