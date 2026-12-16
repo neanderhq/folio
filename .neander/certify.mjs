@@ -471,7 +471,7 @@ try {
     const batchName = 'Fictional browser batch deal';
     const qualified = { [closure.id]: 'Fictional review complete' };
     const batchDeals = [await newDeal(batchName, qualified), await newDeal(batchName, qualified), await newDeal(batchName)];
-    const makeStale = row => crm(200, 'PATCH', { type: 'deal', ...row, owner: 'Changed during browser preview' });
+    const makeStale = ({ id, version }) => crm(200, 'PATCH', { type: 'deal', id, version, owner: 'Changed during browser preview' });
     await checkHostedIntake({
       origin: origin.origin, cookie, workspaceId, company, person, user: profile.user.id, readCrm: () => crm(200), browserDeal,
       stageBatch: { name: batchName, deals: batchDeals, unrelated, makeStale }, namedPipelines,
