@@ -35,6 +35,22 @@ async function intakeRequest(workspaceId: string, method: 'POST' | 'PATCH', body
 
 type Submission = Record<string, unknown> & { requestId: string; name: string };
 
+const intakeStoragePrefix = 'folio.intake.';
+
+export function retainIntakeDrafts(userId: string | null) {
+  try {
+    const ownedPrefix = userId ? `${intakeStoragePrefix}${userId}.` : null;
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith(intakeStoragePrefix) && (!ownedPrefix || !key.startsWith(ownedPrefix))) {
+        sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // A browser that blocks session storage also cannot save intake drafts.
+  }
+}
+
+
 export function LeadIntake({ workspaceId, userId, companies, people, members, fields, onSaved }: {
   workspaceId: string; userId: string; companies: Company[]; people: Person[]; members: Member[];
   fields: Field[]; onSaved: (dealId: number) => Promise<void>;
@@ -42,7 +58,7 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
   const [companyId, setCompanyId] = useState(''), [personId, setPersonId] = useState('');
   const [custom, setCustom] = useState<Record<string, string | boolean>>({});
   const [pending, setPending] = useState(false), [error, setError] = useState('');
-  const storageKey = `folio.intake.${userId}.${workspaceId}`;
+  const storageKey = `${intakeStoragePrefix}${userId}.${workspaceId}`;
   const [submission, setSubmission] = useState<Submission | null>(() => {
     try {
       const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');

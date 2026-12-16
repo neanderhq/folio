@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import { POST as authPost, GET as authGet } from './support/auth-fixture';
 import { POST as crmPost, GET as crmGet, PATCH as crmPatch } from '../app/api/crm/route';
@@ -53,6 +54,22 @@ async function main() {
     const targetPerson = await makePerson(owner, 'Target Person', target.id, `target-${stamp}@example.test`);
     const sourceDeal = await makeDeal(owner, 'Source Deal', source.id, sourcePerson.id);
     const targetDeal = await makeDeal(owner, 'Target Deal', target.id, targetPerson.id);
+    const intake = await call(crmPost, 'POST', owner, {
+      type: 'intake', requestId: randomUUID(), name: 'Fictional owned reminder',
+      companyId: target.id, personId: targetPerson.id, assigneeId: member.id, dueDate: '2027-03-05',
+    });
+    assert.equal(intake.status, 201, JSON.stringify(intake.data));
+    const intakeDeal = (await call(crmGet, 'GET', member)).data.deals.find((deal: any) => deal.id === intake.data.dealId);
+    assert.ok(intakeDeal);
+    assert.ok((await call(crmGet, 'GET', member)).data.tasks.some((task: any) => task.id === intake.data.taskId && task.assigneeId === member.id));
+    const intakeRecord = { type: 'deal', id: intakeDeal.id, version: intakeDeal.version };
+    const colleague = { ...(await register('lifecycle-colleague')), workspaceId: owner.workspaceId };
+    assert.equal((await call(authPost, 'POST', owner, { action: 'setMember', email: colleague.email, role: 'Member' })).status, 200);
+    assert.equal((await call(lifeDelete, 'DELETE', colleague, intakeRecord)).status, 403);
+    assert.ok((await call(crmGet, 'GET', member)).data.tasks.some((task: any) => task.id === intake.data.taskId));
+    assert.equal((await call(lifeDelete, 'DELETE', member, intakeRecord)).status, 200);
+    assert.ok(!(await call(crmGet, 'GET', member)).data.tasks.some((task: any) => task.id === intake.data.taskId));
+
     const note = await call(crmPost, 'POST', owner, { type: 'note', targetType: 'company', targetId: source.id, body: 'Keep this note' }); assert.equal(note.status, 201);
     const task = await call(crmPost, 'POST', owner, { type: 'task', targetType: 'company', targetId: source.id, title: 'Keep this task' }); assert.equal(task.status, 201);
     const shared = await call(listsPost, 'POST', owner, { action: 'create', name: 'Shared workflow', objectType: 'company', visibility: 'shared' }); assert.equal(shared.status, 201);
@@ -190,7 +207,7 @@ async function main() {
     await client.query('DELETE FROM crm_list_views WHERE list_id IN (SELECT id FROM crm_lists WHERE workspace_id = ANY($1::uuid[]))', [workspaces]);
     await client.query('DELETE FROM crm_list_grants WHERE list_id IN (SELECT id FROM crm_lists WHERE workspace_id = ANY($1::uuid[]))', [workspaces]);
     await client.query('DELETE FROM crm_lists WHERE workspace_id = ANY($1::uuid[])', [workspaces]);
-    for (const table of ['crm_notifications', 'record_changes', 'deal_stage_events', 'tasks', 'notes', 'deals', 'people', 'companies']) await client.query(`DELETE FROM ${table} WHERE workspace_id = ANY($1::uuid[])`, [workspaces]);
+    for (const table of ['crm_notifications', 'crm_lead_intakes', 'record_changes', 'deal_stage_events', 'tasks', 'notes', 'deals', 'people', 'companies']) await client.query(`DELETE FROM ${table} WHERE workspace_id = ANY($1::uuid[])`, [workspaces]);
     await client.query('DELETE FROM crm_memberships WHERE workspace_id = ANY($1::uuid[])', [workspaces]);
     await client.query('DELETE FROM crm_workspaces WHERE id = ANY($1::uuid[])', [workspaces]);
     await client.query('DELETE FROM crm_sessions WHERE user_id = ANY($1::uuid[])', [users]);

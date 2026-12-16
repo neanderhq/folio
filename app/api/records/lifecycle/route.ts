@@ -27,10 +27,12 @@ export async function GET(request: Request) { try {
   if (params.get('action') === 'resolve') return NextResponse.json(await resolveRecord(access.workspaceId, recordType(params.get('type')), recordId(params.get('id')), access.role));
   if (params.get('action') === 'history') {
     const type = recordType(params.get('type')), id = recordId(params.get('id'));
-    await resolveRecord(access.workspaceId, type, id, access.role);
-    const events = await getDb().select({ id: recordLifecycleEvents.id, action: recordLifecycleEvents.action, recordId: recordLifecycleEvents.recordId, details: recordLifecycleEvents.details, createdAt: recordLifecycleEvents.createdAt, actorEmail: users.email }).from(recordLifecycleEvents).innerJoin(users, eq(recordLifecycleEvents.actorId, users.id))
-      .where(and(eq(recordLifecycleEvents.workspaceId, access.workspaceId), eq(recordLifecycleEvents.recordType, type), or(eq(recordLifecycleEvents.recordId, id), sql`${recordLifecycleEvents.details}->>'targetId' = ${String(id)}`))).orderBy(recordLifecycleEvents.id).limit(500);
-    return NextResponse.json({ events });
+    return await getDb().transaction(async tx => {
+      await resolveRecord(access.workspaceId, type, id, access.role, tx);
+      const events = await tx.select({ id: recordLifecycleEvents.id, action: recordLifecycleEvents.action, recordId: recordLifecycleEvents.recordId, details: recordLifecycleEvents.details, createdAt: recordLifecycleEvents.createdAt, actorEmail: users.email }).from(recordLifecycleEvents).innerJoin(users, eq(recordLifecycleEvents.actorId, users.id))
+        .where(and(eq(recordLifecycleEvents.workspaceId, access.workspaceId), eq(recordLifecycleEvents.recordType, type), or(eq(recordLifecycleEvents.recordId, id), sql`${recordLifecycleEvents.details}->>'targetId' = ${String(id)}`))).orderBy(recordLifecycleEvents.id).limit(500);
+      return NextResponse.json({ events });
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
   }
   if (params.get('action') === 'trash') {
     if (access.role === 'Viewer') throw new AccessError('Viewers cannot inspect deleted records.', 403);

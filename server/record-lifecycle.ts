@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { getDb } from './db';
 import type { Role } from './auth';
 import { visibleToRole } from './record-visibility';
-import { companies, people, deals, dealStageEvents, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordLifecycleEvents, leadIntakes } from './schema';
+import { companies, people, deals, dealStageEvents, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordLifecycleEvents, leadIntakes, memberships } from './schema';
 
 export type RecordType = 'company' | 'person' | 'deal';
 export type Resolution = 'source' | 'target';
@@ -103,6 +103,19 @@ export async function softDelete(workspaceId: string, userId: string, type: Reco
     const row = await getRecord(tx, workspaceId, type, id);
     active(row);
     if (row.version !== version) throw new LifecycleError('This record changed. Refresh before deleting it.', 409);
+    if (type === 'deal') {
+      const [pending] = await tx.select({ assigneeId: tasks.assigneeId }).from(leadIntakes)
+        .innerJoin(tasks, and(eq(tasks.id, leadIntakes.taskId), eq(tasks.workspaceId, workspaceId)))
+        .where(and(eq(leadIntakes.workspaceId, workspaceId), eq(leadIntakes.dealId, id),
+          isNull(leadIntakes.outcome), eq(tasks.done, false), isNull(tasks.cancelledAt), isNull(tasks.archivedAt))).limit(1);
+      if (pending) {
+        const [member] = await tx.select({ role: memberships.role }).from(memberships)
+          .where(and(eq(memberships.workspaceId, workspaceId), eq(memberships.userId, userId))).for('share').limit(1);
+        if (!member || member.role === 'Viewer' || (member.role !== 'Admin' && pending.assigneeId !== userId)) {
+          throw new LifecycleError('Only the follow-up owner or a workspace Admin can delete a deal with a pending intake reminder.', 403);
+        }
+      }
+    }
     const dependents = await dependentCounts(tx, workspaceId, type, id);
     if (dependents.people || dependents.deals) throw new LifecycleError('Move or merge this record’s active linked people and deals before deleting it.', 409);
     const table = tables[type], deletedAt = new Date();
@@ -225,10 +238,10 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
     return { type, sourceId, targetId, version: target.version + 1 };
   }, { isolationLevel: 'serializable' });
 }
-export async function resolveRecord(workspaceId: string, type: RecordType, id: number, role: Role) {
+export async function resolveRecord(workspaceId: string, type: RecordType, id: number, role: Role, db: ReturnType<typeof getDb> | Tx = getDb()) {
   let current = id;
   for (let step = 0; step < 20; step++) {
-    const [row] = await getDb().select({ id: tables[type].id, deletedAt: tables[type].deletedAt, mergedIntoId: tables[type].mergedIntoId }).from(tables[type]).where(and(eq(tables[type].id, current), eq(tables[type].workspaceId, workspaceId), visibleToRole(tables[type], role))).limit(1);
+    const [row] = await db.select({ id: tables[type].id, deletedAt: tables[type].deletedAt, mergedIntoId: tables[type].mergedIntoId }).from(tables[type]).where(and(eq(tables[type].id, current), eq(tables[type].workspaceId, workspaceId), visibleToRole(tables[type], role))).limit(1);
     if (!row) throw new LifecycleError('Record not found.', 404);
     if (!row.deletedAt) return { type, id: row.id, redirected: row.id !== id };
     if (!row.mergedIntoId) throw new LifecycleError('Record not found.', 404);
@@ -246,8 +259,7 @@ export async function trashRecords(workspaceId: string) {
   ]);
   return [...c.map(row => ({ ...row, type: 'company' as const })), ...p.map(row => ({ ...row, type: 'person' as const })), ...d.map(row => ({ ...row, type: 'deal' as const }))];
 }
-export async function activeRecordIds(workspaceId: string, role: Role) {
-  const db = getDb();
+export async function activeRecordIds(workspaceId: string, role: Role, db: ReturnType<typeof getDb> | Tx = getDb()) {
   const [c, p, d] = await Promise.all([
     db.select({ id: companies.id }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt), visibleToRole(companies, role))),
     db.select({ id: people.id }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt), visibleToRole(people, role))),

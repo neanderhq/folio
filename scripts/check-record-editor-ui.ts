@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { Client } from 'pg';
 import { STAGES } from '../shared/crm';
-import { checkIntakeRecovery } from '../.neander/certify-browser.mjs';
+import { checkIntakeRecovery, checkIntakeDraftSignOut } from '../.neander/certify-browser.mjs';
 
 async function main() {
   const origin = new URL(process.env.NEANDER_TEMPLATE_UI_ORIGIN || 'http://127.0.0.1:8080');
@@ -214,6 +214,8 @@ async function main() {
     const summary=page.locator('.task-summary').filter({hasText:taskTitle}),title=summary.locator('.task-summary-title');
     assert.equal(await summary.evaluate(row=>{const title=row.querySelector('.task-summary-title')!,strong=title.querySelector('strong')!.getBoundingClientRect(),context=title.querySelector('small')!.getBoundingClientRect(),b=title.getBoundingClientRect(),due=row.querySelector('.muted')!.getBoundingClientRect();return strong.bottom<=context.top&&b.right<=due.left&&strong.left>=b.left&&strong.right<=b.right&&context.right<=b.right;}),true,'Phone task title, context or due date overlap.');
     await capture('phone-task-summary');await title.focus();await page.keyboard.press('Enter');await page.getByRole('dialog',{name:'Edit task',exact:true}).waitFor();await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await checkIntakeDraftSignOut({ page, origin, company: clinic, person: prospect, user });
     assert.deepEqual(errors, []);
     if (evidence) writeFileSync(join(evidence, 'record-editor-results.json'), JSON.stringify({ outcome: 'passed', checks: ['long account identity contained at 1440px and 1024px','workspace search forward/reverse Tab containment and Escape return','nested editor forward/reverse Tab containment','unique controls after repeated refresh','current-stage edit without rollback','saved/cancelled draft reopening','stale conflict preserves draft and shows saved values','explicit reviewed retry','keyboard tabs and persisted stage','phone validation correction and focus return','phone task deadline creation/edit/completion/reload','375px visible toolbar labels inside distinct hit targets and real CSV open','375px readable note card/task summary without overlap and keyboard record/editor open'], viewport: { width: 375, height: 812 }, errors }, null, 2));
     console.log('Rendered record editor passed: sidebar containment, search/nested modal Tab loops, refresh uniqueness, current values, cancelled drafts, stale conflict review, keyboard stage/tabs, 375px validation, dated task creation/edit/completion and persistence.');

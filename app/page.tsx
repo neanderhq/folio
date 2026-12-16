@@ -9,7 +9,7 @@ import MailSection, { RecordMail } from './mail-section';
 import FollowupsSection from './followups-section';
 import ReportsSection from './reports-section';
 import DealHistory from './deal-history';
-import { LeadIntake, IntakeHandoff } from './lead-intake';
+import { LeadIntake, IntakeHandoff, retainIntakeDrafts } from './lead-intake';
 import ListsSection from './lists-section';
 import CsvSection from './csv-section';
 import RecordEditor, { RecordHistory } from './record-editor';
@@ -41,18 +41,58 @@ export default function Home(){
  const [form,setForm]=useState(initial),[note,setNote]=useState(''),[task,setTask]=useState(''),[due,setDue]=useState(''),[taskAssignee,setTaskAssignee]=useState(''),[members,setMembers]=useState<Member[]>([]),[unreadCount,setUnreadCount]=useState(0);
  const [fieldData,setFieldData]=useState<FieldData>(emptyFieldData),[customDraft,setCustomDraft]=useState<Record<string,string|boolean>>({});
  const [intakeOpen,setIntakeOpen]=useState(false);
- useEffect(()=>setIntakeOpen(false),[workspaceId]);
+ const accountId = account?.user.id;
+ useEffect(()=>setIntakeOpen(false),[workspaceId,accountId]);
  const [listCreateRequest,setListCreateRequest]=useState(0);
  const [createType,setCreateType]=useState<'company'|'person'|'deal'|null>(null),[csvOpen,setCsvOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false);
  const [detailTab,setDetailTab]=useState('notes'),[lostDealId,setLostDealId]=useState<number|null>(null),[lostReasonDraft,setLostReasonDraft]=useState('');
  const [stageDrafts,setStageDrafts]=useState<Record<number,string>>({});
- const refreshAccount=useCallback(async()=>{try{const r=await fetch('/api/auth',{cache:'no-store'});if(!r.ok){setAccount(null);return}const j=await r.json();setAccount(j);const requested=new URLSearchParams(window.location.search).get('workspace');setWorkspaceId(current=>j.workspaces.some((w:{id:string})=>w.id===current)?current:j.workspaces.some((w:{id:string})=>w.id===requested)?requested||'':j.workspaces[0]?.id||'');if(new URLSearchParams(window.location.search).has('list'))setSection('Lists');if(new URLSearchParams(window.location.search).has('mail'))setSection('Email capture');}catch{setAccount(null)}},[]);
+ const refreshAccount = useCallback(async () => {
+  try {
+   const response = await fetch('/api/auth', { cache: 'no-store' });
+   if (!response.ok) {
+    if (response.status === 401) retainIntakeDrafts(null);
+    setAccount(null);
+    return;
+   }
+   const next = await response.json();
+   retainIntakeDrafts(next.user.id);
+   setAccount(next);
+   const params = new URLSearchParams(window.location.search);
+   const requested = params.get('workspace');
+   const hasWorkspace = (id: string | null) => next.workspaces.some((workspace: { id: string }) => workspace.id === id);
+   setWorkspaceId(current => hasWorkspace(current) ? current : requested && hasWorkspace(requested) ? requested : next.workspaces[0]?.id || '');
+   if (params.has('list')) setSection('Lists');
+   if (params.has('mail')) setSection('Email capture');
+  } catch {
+   setAccount(null);
+  }
+ }, []);
  useEffect(()=>{void refreshAccount()},[refreshAccount]);
  const load=useCallback(async()=>{if(!workspaceId)return;try{const headers={'x-workspace-id':workspaceId};const [r,p,f]=await Promise.all([fetch('/api/crm',{cache:'no-store',headers}),fetch('/api/productivity',{cache:'no-store',headers}),fetch('/api/custom-fields',{cache:'no-store',headers})]);const [j,productivity,custom]=await Promise.all([r.json(),p.json(),f.json()]);if(currentWorkspaceId.current!==workspaceId)return;if(!r.ok)throw new Error(j.error||'Could not load records.');if(!p.ok)throw new Error(productivity.error||'Could not load workspace members.');if(!f.ok)throw new Error(custom.error||'Could not load custom fields.');setData(j);setFieldData(custom);setMembers(productivity.members);setUnreadCount(productivity.unreadCount);setLoadedWorkspaceId(workspaceId);setError('');}catch(e){if(currentWorkspaceId.current===workspaceId)setError(e instanceof Error?e.message:'Could not load records.');}finally{if(currentWorkspaceId.current===workspaceId)setLoading(false)}},[workspaceId]);
  useEffect(()=>{if(workspaceId){setLoading(true);setData(empty);setFieldData(emptyFieldData);setCustomDraft({});setMembers([]);setUnreadCount(0);void load()}},[load,workspaceId]);
  async function mutate(method:'POST'|'PATCH'|'DELETE',body:object,success:string){setSaving(true);setError('');setNotice('');try{const r=await fetch('/api/crm',{method,headers:{'Content-Type':'application/json','x-workspace-id':workspaceId},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Save failed.');await load();setNotice(success);return j;}catch(e){setError(e instanceof Error?e.message:'Save failed.');return null;}finally{setSaving(false)}}
  const activeWorkspace=account?.workspaces.find(w=>w.id===workspaceId),canWrite=activeWorkspace?.role!=='Viewer';
- async function authAction(action:string,body:object){setError('');const r=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json',...(workspaceId?{'x-workspace-id':workspaceId}:{})},body:JSON.stringify({action,...body})});const j=await r.json();if(!r.ok){setError(j.error||'Request failed.');return false}await refreshAccount();return true}
+ async function authAction(action: string, body: object) {
+  setError('');
+  const response = await fetch('/api/auth', {
+   method: 'POST', headers: { 'Content-Type': 'application/json', ...(workspaceId ? { 'x-workspace-id': workspaceId } : {}) },
+   body: JSON.stringify({ action, ...body }),
+  });
+  const result = await response.json();
+  if (!response.ok) {
+   setError(result.error || 'Request failed.');
+   return false;
+  }
+  if (action === 'logout') {
+   retainIntakeDrafts(null);
+   setAccount(null);
+   setWorkspaceId('');
+  } else {
+   await refreshAccount();
+  }
+  return true;
+ }
  const company=(id:number)=>data.companies.find(x=>x.id===id),person=(id:number)=>data.people.find(x=>x.id===id);
  const details=target?.type==='company'?company(target.id):target?.type==='person'?person(target.id):target?.type==='deal'?data.deals.find(x=>x.id===target.id):null;
  const fields=(key:keyof typeof initial,value:string)=>setForm(f=>({...f,[key]:value,...(key==='companyId'?{personId:''}:{})}));
@@ -66,7 +106,7 @@ export default function Home(){
  const navigate=(next:Section)=>{setSection(next);setTarget(null);setNotice('');const url=new URL(window.location.href);if(next!=='Lists')url.searchParams.delete('list');url.searchParams.delete('recordType');url.searchParams.delete('recordId');window.history.replaceState(null,'',url)};
  if(account===undefined)return <main className="authscreen">Loading sign-in…</main>;
  if(!account)return <AuthScreen onSignedIn={refreshAccount} invited={!!inviteToken}/>;
- if(inviteToken)return <InviteAcceptance token={inviteToken} email={account.user.email} onJoined={async id=>{const url=new URL(window.location.href);url.searchParams.delete('invite');url.searchParams.set('workspace',id);window.history.replaceState(null,'',url);setWorkspaceId(id);setInviteToken('');await refreshAccount()}} onSignOut={async()=>{await authAction('logout',{});setAccount(null);setWorkspaceId('')}}/>;
+ if(inviteToken)return <InviteAcceptance token={inviteToken} email={account.user.email} onJoined={async id=>{const url=new URL(window.location.href);url.searchParams.delete('invite');url.searchParams.set('workspace',id);window.history.replaceState(null,'',url);setWorkspaceId(id);setInviteToken('');await refreshAccount()}} onSignOut={async()=>{await authAction('logout',{})}}/>;
  if(!account.workspaces.length)return <WorkspaceSetup onCreated={refreshAccount}/>;
 
  return <WorkspaceShell section={section} workspace={activeWorkspace?.name||'Workspace'} email={account.user.email} role={activeWorkspace?.role||'Viewer'} unreadCount={loadedWorkspaceId===workspaceId?unreadCount:0} navigate={navigate} onSettings={()=>setSettingsOpen(true)} onNewList={()=>{navigate('Lists');setListCreateRequest(v=>v+1)}} searchRecords={loadedWorkspaceId===workspaceId?[...data.companies.map(r=>({id:r.id,type:'company' as const,name:r.name,detail:r.domain||r.description||''})),...data.people.map(r=>({id:r.id,type:'person' as const,name:r.name,detail:r.email||company(r.companyId)?.name||''})),...data.deals.map(r=>({id:r.id,type:'deal' as const,name:r.name,detail:company(r.companyId)?.name||''}))]:[]} onOpen={(type,id)=>{navigate(type==='company'?'Companies':type==='person'?'People':'Deals');open(type,id)}}>
@@ -102,7 +142,7 @@ export default function Home(){
  {activeWorkspace?.role==='Admin'&&<form className="settings-form" onSubmit={async e=>{e.preventDefault();if(await authAction('setMember',{email:memberEmail,role:memberRole})){setNotice('Membership saved.');await load()}}}><h3>Change a member’s role</h3><p className="muted">This changes access for an existing workspace member. Keep at least one admin.</p><label className="field">Email<AppInput type="email" value={memberEmail} onChange={e=>setMemberEmail(e.target.value)} required/></label><label className="field">Role<select value={memberRole} onChange={e=>setMemberRole(e.target.value)}><option>Admin</option><option>Member</option><option>Viewer</option></select></label><AppButton className="primary">Save membership</AppButton></form>}
  {activeWorkspace?.role==='Admin'&&<InvitationsSection key={workspaceId} workspaceId={workspaceId} onChanged={load}/>}
  <div className="member-list">{members.map(member=><div className="detailrow" key={member.id}><span>{member.email}</span><span>{member.role}</span></div>)}</div>
- <AttioButton onClick={async()=>{if(await authAction('logout',{})){setSettingsOpen(false);setAccount(null);setWorkspaceId('')}}}>Sign out</AttioButton>
+ <AttioButton onClick={async()=>{if(await authAction('logout',{}))setSettingsOpen(false)}}>Sign out</AttioButton>
  </Dialog>
  </WorkspaceShell>
 }

@@ -108,6 +108,38 @@ export async function checkIntakeRecovery({ page, origin, company, person, user,
   console.log('Intake recovery passed: committed response dropped, dialog reopened, original submission replayed after reload, one reminder in My tasks, retry cleared after confirmation.');
 }
 
+export async function checkIntakeDraftSignOut({ page, origin, company, person, user }) {
+  const navigation = page.getByRole('navigation', { name: 'Workspace', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Lead intake', exact: true });
+  await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+  await page.getByRole('button', { name: 'Lead intake', exact: true }).click();
+  await dialog.getByLabel('Company', { exact: true }).selectOption(String(company.id));
+  await dialog.getByLabel('Contact', { exact: true }).selectOption(String(person.id));
+  await dialog.getByLabel('Deal name', { exact: true }).fill('Fictional pending intake draft');
+  await dialog.getByLabel('Follow-up owner', { exact: true }).selectOption(user);
+  await dialog.getByLabel('Due date', { exact: true }).fill('2027-03-05');
+
+  const crmUrl = new URL('/api/crm', origin).href;
+  const interrupt = route => route.request().method() === 'POST' ? route.abort() : route.fallback();
+  await page.route(crmUrl, interrupt);
+  try {
+    await dialog.getByRole('button', { name: 'Create intake', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Retry intake', exact: true }).waitFor();
+  } finally {
+    await page.unroute(crmUrl, interrupt);
+  }
+  await page.reload();
+  await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+  await page.getByRole('button', { name: 'Lead intake', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Retry intake', exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  await page.getByRole('button', { name: /, workspace settings$/ }).click();
+  await page.getByRole('dialog', { name: 'Workspace settings' }).getByRole('button', { name: 'Sign out', exact: true }).click();
+  await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+  const draftKeys = await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('folio.intake.')));
+  assert.deepEqual(draftKeys, [], 'Sign-out clears pending intake drafts from the browser tab');
+}
+
 export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm }) {
   const runtime = '/certification-browser/probe.mjs';
   const { verifyBrowser } = await import(runtime);
@@ -118,5 +150,7 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
     await page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }).waitFor();
     await checkIntakeRecovery({ page, origin, company, person, user, readCrm });
     check('intake-correction-replay-and-booking', true);
+    await checkIntakeDraftSignOut({ page, origin, company, person, user });
+    check('intake-draft-cleared-at-sign-out', true);
   });
 }
