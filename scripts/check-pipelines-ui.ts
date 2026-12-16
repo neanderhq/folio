@@ -116,7 +116,7 @@ async function main() {
     const { list } = await request('/api/lists', 'POST', {
       action: 'create', name: 'Fictional saved pipeline filter', objectType: 'deal', visibility: 'shared',
     }, workspace.id, 201);
-    await request('/api/lists', 'POST', { action: 'addEntry', listId: list.id, recordId: job.id }, workspace.id);
+    await request('/api/lists', 'POST', { action: 'addEntry', listId: list.id, recordId: job.id }, workspace.id, 201);
     const { views } = await request('/api/lists?listId=' + list.id, 'GET', undefined, workspace.id);
     const view = views.find((row: { kind: string }) => row.kind === 'table');
     const abandonedStage = service.stages[0].id;
