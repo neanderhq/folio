@@ -1,9 +1,15 @@
 export const CSV_MAX_BYTES = 10 * 1024 * 1024;
 export const CSV_MAX_ROWS = 10_000;
+export const NOTE_CSV_MAX_BYTES = 512 * 1024;
+export const NOTE_CSV_MAX_ROWS = 100;
 export type ImportType = 'companies' | 'people';
 export type ImportMode = 'create-only' | 'update-only' | 'upsert';
 export const CSV_FIELDS = { companies: ['domain', 'name', 'description'], people: ['email', 'name', 'companyDomain'] } as const;
+export const NOTE_CSV_FIELDS = ['targetType', 'targetId', 'sourceNoteId', 'body', 'sourceTimestamp'] as const;
 export type RowOutcome = { row: number; action: 'create' | 'update' | 'unchanged' | 'error'; id?: number; message: string };
+export type NoteTarget = { type: 'person' | 'deal'; id: number };
+export type NoteRowOutcome = RowOutcome & { target?: NoteTarget; targetName?: string; sourceNoteId?: string; body?: string; sourceTimestamp?: string | null };
+export type NoteCounts = { created: number; unchanged: number; rejected: number };
 
 export function parseCsv(input: string) {
   const text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;

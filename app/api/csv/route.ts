@@ -1,16 +1,17 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
+import { AccessError, sameOrigin, tokenFrom, workspaceAccess } from '../../../server/auth';
 import { getDb } from '../../../server/db';
 import { companies, people, deals, recordChanges, customFields } from '../../../server/schema';
 import { customLock } from '../../../server/custom-fields';
 import { planRows } from '../../../server/csv-transfer';
-import { CSV_MAX_BYTES, CSV_MAX_ROWS, parseCsv, serializeCsv, type ImportMode, type ImportType, type RowOutcome } from '../../../shared/csv';
+import { NoteCsvError, transferNotes } from '../../../server/note-csv';
+import { CSV_MAX_BYTES, CSV_MAX_ROWS, NOTE_CSV_MAX_BYTES, parseCsv, serializeCsv, type ImportMode, type ImportType, type RowOutcome } from '../../../shared/csv';
 
 export const dynamic = 'force-dynamic';
 class CsvError extends Error { constructor(message: string, public status = 400) { super(message); } }
 function typeOf(value: unknown): ImportType { if (value !== 'companies' && value !== 'people') throw new CsvError('Choose Companies or People.'); return value; }
 function fail(error: unknown) {
-  if (error instanceof CsvError || error instanceof AccessError) return Response.json({ error: error.message }, { status: error.status });
+  if (error instanceof CsvError || error instanceof NoteCsvError || error instanceof AccessError) return Response.json({ error: error.message }, { status: error.status });
   console.error('CSV transfer failed', error);
   return Response.json({ error: 'CSV transfer is unavailable. Check the database and try again.' }, { status: 503 });
 }
@@ -42,12 +43,14 @@ export async function POST(request: Request) { try {
   const form = await boundedForm(request);
   const action = form.get('action');
   if (action !== 'preview' && action !== 'import') throw new CsvError('Choose Preview or Import.');
-  const { workspaceId, user } = await workspaceAccess(request, action === 'import');
-  const type = typeOf(form.get('type'));
+  const isNotes = form.get('type') === 'notes';
+  const { workspaceId, user } = await workspaceAccess(request, isNotes || action === 'import');
+  const type = isNotes ? 'notes' : typeOf(form.get('type'));
   const mode = form.get('mode');
-  if (mode !== 'create-only' && mode !== 'update-only' && mode !== 'upsert') throw new CsvError('Choose a valid import mode.');
+  if (!isNotes && mode !== 'create-only' && mode !== 'update-only' && mode !== 'upsert') throw new CsvError('Choose a valid import mode.');
   const file = form.get('file');
   if (!(file instanceof File)) throw new CsvError('Choose a CSV file.');
+  if (isNotes && file.size > NOTE_CSV_MAX_BYTES) throw new CsvError('Notes CSV file exceeds the 512 KiB limit.', 413);
   if (file.size > CSV_MAX_BYTES) throw new CsvError('CSV file exceeds the 10 MB limit.', 413);
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); }
@@ -57,6 +60,16 @@ export async function POST(request: Request) { try {
   const rawMapping = form.get('mapping'); let mapping: Record<string, string>;
   try { const candidate: unknown = JSON.parse(String(rawMapping)); if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate) || Object.values(candidate).some(x => typeof x !== 'string')) throw new Error(); mapping = candidate as Record<string, string>; }
   catch { throw new CsvError('Choose a valid header mapping.'); }
+  if (type === 'notes') {
+    try {
+      const result = await transferNotes({ action, workspaceId, actorId: user.id, session: tokenFrom(request), text, mapping, parsed, review: form.get('review') });
+      return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
+    } catch (error) {
+      if (error instanceof NoteCsvError || error instanceof AccessError) return fail(error);
+      console.error('Notes CSV transfer failed.');
+      return Response.json({ error: 'Notes CSV transfer is unavailable. Try again.' }, { status: 503 });
+    }
+  }
   const db = getDb();
   const plan = async (reader: typeof db) => {
     const [companyRows, personRows] = await Promise.all([

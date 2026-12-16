@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { eq, and, isNull, sql } from 'drizzle-orm';
 import { getDb } from '../../../server/db';
 import { companies, people, deals, dealStageEvents, notes, tasks, recordChanges, memberships, notifications } from '../../../server/schema';
-import { STAGES, CURRENCIES } from '../../../shared/crm';
+import { STAGES, CURRENCIES, CRM_COLLECTION_LIMIT } from '../../../shared/crm';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { CustomFieldError, customLock, saveCustomValues } from '../../../server/custom-fields';
 import { runFollowups } from '../../../server/followups';
@@ -13,8 +13,6 @@ import { readBodyText } from '../../../server/request-body';
 export const dynamic = 'force-dynamic';
 type Target = 'company' | 'person' | 'deal';
 class InputError extends Error { constructor(message: string, public status = 400) { super(message); } }
-// The UI needs complete collections for its counts and board. Reject overflow instead of returning partial data.
-const MAX_RECORDS_PER_COLLECTION = 500;
 const MAX_BODY_BYTES = 16 * 1024;
 const id = (value: unknown) => { const n = Number(value); if (!Number.isSafeInteger(n) || n <= 0) throw new InputError('Choose a valid record.'); return n; };
 const versionOf = (value: unknown) => { const n = Number(value); if (!Number.isSafeInteger(n) || n <= 0) throw new InputError('Send the record version before saving.'); return n; };
@@ -42,11 +40,11 @@ async function bodyOf(request: Request) {
 type Transaction = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
 async function capacity(tx: Transaction, type: Target | 'note' | 'task', workspaceId: string) {
   const table = { ...{ company: companies, person: people, deal: deals }, note: notes, task: tasks }[type];
-  const rows = type === 'company' ? await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(MAX_RECORDS_PER_COLLECTION)
-    : type === 'person' ? await tx.select({ id: people.id }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(MAX_RECORDS_PER_COLLECTION)
-    : type === 'deal' ? await tx.select({ id: deals.id }).from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).limit(MAX_RECORDS_PER_COLLECTION)
-    : await tx.select({ id: table.id }).from(table).where(eq(table.workspaceId, workspaceId)).limit(MAX_RECORDS_PER_COLLECTION);
-  if (rows.length >= MAX_RECORDS_PER_COLLECTION) throw new InputError(`The workspace has reached its ${MAX_RECORDS_PER_COLLECTION} ${type} record limit.`, 409);
+  const rows = type === 'company' ? await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(CRM_COLLECTION_LIMIT)
+    : type === 'person' ? await tx.select({ id: people.id }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(CRM_COLLECTION_LIMIT)
+    : type === 'deal' ? await tx.select({ id: deals.id }).from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).limit(CRM_COLLECTION_LIMIT)
+    : await tx.select({ id: table.id }).from(table).where(eq(table.workspaceId, workspaceId)).limit(CRM_COLLECTION_LIMIT);
+  if (rows.length >= CRM_COLLECTION_LIMIT) throw new InputError(`The workspace has reached its ${CRM_COLLECTION_LIMIT} ${type} record limit.`, 409);
 }
 function fail(error: unknown) {
   if (error instanceof AccessError) return NextResponse.json({ error: error.message }, { status: error.status });
@@ -57,7 +55,7 @@ function fail(error: unknown) {
   console.error('CRM request failed', error);
   return NextResponse.json({ error: 'The workspace is unavailable. Check the database and try again.' }, { status: 503 });
 }
-export async function GET(request: Request) { try { const { workspaceId } = await workspaceAccess(request); const db = getDb(); const limit = MAX_RECORDS_PER_COLLECTION + 1; const [c,p,d,n,t] = await Promise.all([db.select().from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).orderBy(companies.name).limit(limit), db.select().from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).orderBy(people.name).limit(limit), db.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).orderBy(deals.createdAt).limit(limit), db.select().from(notes).where(eq(notes.workspaceId, workspaceId)).orderBy(notes.createdAt).limit(limit), db.select().from(tasks).where(eq(tasks.workspaceId, workspaceId)).orderBy(tasks.createdAt).limit(limit)]); if ([c,p,d,n,t].some(rows => rows.length > MAX_RECORDS_PER_COLLECTION)) throw new InputError('The workspace has exceeded its 500-record collection limit. Contact the demo owner to reduce the dataset.', 409); const visible = await activeRecordIds(workspaceId); return NextResponse.json({ companies:c, people:p, deals:d, notes:n.filter(item => visible(item.targetType, item.targetId)), tasks:t.filter(item => visible(item.targetType, item.targetId)) }); } catch (e) { return fail(e); } }
+export async function GET(request: Request) { try { const { workspaceId } = await workspaceAccess(request); const db = getDb(); const limit = CRM_COLLECTION_LIMIT + 1; const [c,p,d,n,t] = await Promise.all([db.select().from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).orderBy(companies.name).limit(limit), db.select().from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).orderBy(people.name).limit(limit), db.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).orderBy(deals.createdAt).limit(limit), db.select().from(notes).where(eq(notes.workspaceId, workspaceId)).orderBy(notes.createdAt, notes.id).limit(limit), db.select().from(tasks).where(eq(tasks.workspaceId, workspaceId)).orderBy(tasks.createdAt).limit(limit)]); if ([c,p,d,n,t].some(rows => rows.length > CRM_COLLECTION_LIMIT)) throw new InputError('The workspace has exceeded its 500-record collection limit. Contact the demo owner to reduce the dataset.', 409); const visible = await activeRecordIds(workspaceId); return NextResponse.json({ companies:c, people:p, deals:d, notes:n.filter(item => visible(item.targetType, item.targetId)), tasks:t.filter(item => visible(item.targetType, item.targetId)) }); } catch (e) { return fail(e); } }
 export async function POST(request: Request) { try {
   sameOrigin(request); const { workspaceId, user } = await workspaceAccess(request, true); checkCrmWriteBudget(workspaceId);
   const b = await bodyOf(request);
