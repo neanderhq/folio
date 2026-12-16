@@ -132,12 +132,19 @@ export async function checkIntakeDraftSignOut({ page, origin, company, person, u
   await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
   await page.getByRole('button', { name: 'Lead intake', exact: true }).click();
   await dialog.getByRole('button', { name: 'Retry intake', exact: true }).waitFor();
-  await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
-  await page.getByRole('button', { name: /, workspace settings$/ }).click();
-  await page.getByRole('dialog', { name: 'Workspace settings' }).getByRole('button', { name: 'Sign out', exact: true }).click();
-  await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
-  const draftKeys = await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('folio.intake.')));
-  assert.deepEqual(draftKeys, [], 'Sign-out clears pending intake drafts from the browser tab');
+  const otherTab = await page.context().newPage();
+  try {
+    await otherTab.goto(new URL('/', origin).href);
+    await otherTab.getByRole('button', { name: /, workspace settings$/ }).click();
+    await otherTab.getByRole('dialog', { name: 'Workspace settings' }).getByRole('button', { name: 'Sign out', exact: true }).click();
+    await otherTab.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+    await dialog.waitFor({ state: 'hidden' });
+    const draftKeys = await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('folio.intake.')));
+    assert.deepEqual(draftKeys, [], 'Signing out in another tab clears the pending draft');
+  } finally {
+    await otherTab.close();
+  }
 }
 
 export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm }) {

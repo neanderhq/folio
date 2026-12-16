@@ -102,7 +102,7 @@ try {
   }
   const crm = async (status, method = 'GET', body, query = '') => (await request('/api/crm' + query, status, method, body)).json();
   for (const outcome of ['Booked', 'Taken over']) {
-    const input = { type: 'intake', requestId: randomUUID(), companyId: company.id, personName: 'Fictional prospect',
+    const input = { type: 'intake', preparedBy: profile.user.id, requestId: randomUUID(), companyId: company.id, personName: 'Fictional prospect',
       name: 'Certification intake ' + outcome, assigneeId: profile.user.id, dueDate: new Date().toISOString().slice(0, 10) };
     const intake = await crm(201, 'POST', input);
     assert.deepEqual(await crm(200, 'POST', input), intake, 'Replay returns the same intake');

@@ -72,7 +72,7 @@ async function main() {
 
   assert.equal((await call(rulePost, admin, { ...disabled.data.rule, enabled: true })).status, 200);
   const intake = await call(crmPost, admin, {
-    type: 'intake', requestId: randomUUID(), name: 'Fictional clinic intake', companyId: company.id,
+    type: 'intake', preparedBy: admin.user, requestId: randomUUID(), name: 'Fictional clinic intake', companyId: company.id,
     personId: person.id, assigneeId: member.user, dueDate: '2027-03-05',
   });
   assert.equal(intake.status, 201);

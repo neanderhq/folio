@@ -55,7 +55,7 @@ async function main() {
     const sourceDeal = await makeDeal(owner, 'Source Deal', source.id, sourcePerson.id);
     const targetDeal = await makeDeal(owner, 'Target Deal', target.id, targetPerson.id);
     const intake = await call(crmPost, 'POST', owner, {
-      type: 'intake', requestId: randomUUID(), name: 'Fictional owned reminder',
+      type: 'intake', preparedBy: owner.id, requestId: randomUUID(), name: 'Fictional owned reminder',
       companyId: target.id, personId: targetPerson.id, assigneeId: member.id, dueDate: '2027-03-05',
     });
     assert.equal(intake.status, 201, JSON.stringify(intake.data));

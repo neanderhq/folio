@@ -33,7 +33,7 @@ async function intakeRequest(workspaceId: string, method: 'POST' | 'PATCH', body
   return result;
 }
 
-type Submission = Record<string, unknown> & { requestId: string; name: string };
+type Submission = Record<string, unknown> & { requestId: string; name: string; preparedBy: string };
 
 const intakeStoragePrefix = 'folio.intake.';
 
@@ -62,7 +62,7 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
   const [submission, setSubmission] = useState<Submission | null>(() => {
     try {
       const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
-      return typeof saved?.requestId === 'string' && typeof saved?.name === 'string' ? saved : null;
+      return typeof saved?.requestId === 'string' && typeof saved?.name === 'string' && saved.preparedBy === userId ? saved : null;
     } catch { return null; }
   });
   const sending = useRef(false);
@@ -122,7 +122,7 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
     event.preventDefault();
     const values = new FormData(event.currentTarget);
     void send({
-      ...Object.fromEntries(values), name: String(values.get('name')), requestId: crypto.randomUUID(),
+      ...Object.fromEntries(values), name: String(values.get('name')), requestId: crypto.randomUUID(), preparedBy: userId,
       companyFields: companyId ? undefined : creation('company'),
       personFields: personId ? undefined : creation('person'), dealFields: creation('deal'),
     });

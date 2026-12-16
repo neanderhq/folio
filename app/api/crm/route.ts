@@ -68,6 +68,7 @@ async function intakeResult(db: Pick<Transaction, 'select'>, workspaceId: string
 }
 
 async function createIntake(workspaceId: string, actorId: string, b: Record<string, unknown>) {
+  if (b.preparedBy !== actorId) throw new InputError('Sign in with the account that prepared this intake.', 403);
   const requestId = assigneeOf(b.requestId, 'Send a valid intake request ID.'), assigneeId = assigneeOf(b.assigneeId);
   const dueDate = dueDateOf(b.dueDate);
   if (!requestId || !assigneeId || !dueDate || dueDate.startsWith('0000-')) throw new InputError('Send a request ID, a follow-up owner, and a valid due date.');

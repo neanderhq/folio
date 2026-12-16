@@ -47,15 +47,28 @@ export default function Home(){
  const [createType,setCreateType]=useState<'company'|'person'|'deal'|null>(null),[csvOpen,setCsvOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false);
  const [detailTab,setDetailTab]=useState('notes'),[lostDealId,setLostDealId]=useState<number|null>(null),[lostReasonDraft,setLostReasonDraft]=useState('');
  const [stageDrafts,setStageDrafts]=useState<Record<number,string>>({});
+ const sessionChannel = useRef<BroadcastChannel | null>(null);
+ const accountRequest = useRef(0);
+ const clearSession = useCallback(() => {
+  accountRequest.current++;
+  retainIntakeDrafts(null);
+  setAccount(null);
+  setIntakeOpen(false);
+  setWorkspaceId('');
+  setLoadedWorkspaceId('');
+ }, []);
  const refreshAccount = useCallback(async () => {
+  const request = ++accountRequest.current;
   try {
    const response = await fetch('/api/auth', { cache: 'no-store' });
+   if (request !== accountRequest.current) return;
    if (!response.ok) {
-    if (response.status === 401) retainIntakeDrafts(null);
-    setAccount(null);
+    if (response.status === 401) clearSession();
+    else setAccount(null);
     return;
    }
    const next = await response.json();
+   if (request !== accountRequest.current) return;
    retainIntakeDrafts(next.user.id);
    setAccount(next);
    const params = new URLSearchParams(window.location.search);
@@ -65,10 +78,23 @@ export default function Home(){
    if (params.has('list')) setSection('Lists');
    if (params.has('mail')) setSection('Email capture');
   } catch {
-   setAccount(null);
+   if (request === accountRequest.current) setAccount(null);
   }
- }, []);
- useEffect(()=>{void refreshAccount()},[refreshAccount]);
+ }, [clearSession]);
+ useEffect(() => {
+  void refreshAccount();
+  if (typeof BroadcastChannel !== 'function') return;
+  const channel = new BroadcastChannel('folio-session');
+  sessionChannel.current = channel;
+  channel.onmessage = ({ data }) => {
+   if (data === 'signed-out') clearSession();
+   if (data === 'signed-in') void refreshAccount();
+  };
+  return () => {
+   sessionChannel.current = null;
+   channel.close();
+  };
+ }, [clearSession, refreshAccount]);
  const load=useCallback(async()=>{if(!workspaceId)return;try{const headers={'x-workspace-id':workspaceId};const [r,p,f]=await Promise.all([fetch('/api/crm',{cache:'no-store',headers}),fetch('/api/productivity',{cache:'no-store',headers}),fetch('/api/custom-fields',{cache:'no-store',headers})]);const [j,productivity,custom]=await Promise.all([r.json(),p.json(),f.json()]);if(currentWorkspaceId.current!==workspaceId)return;if(!r.ok)throw new Error(j.error||'Could not load records.');if(!p.ok)throw new Error(productivity.error||'Could not load workspace members.');if(!f.ok)throw new Error(custom.error||'Could not load custom fields.');setData(j);setFieldData(custom);setMembers(productivity.members);setUnreadCount(productivity.unreadCount);setLoadedWorkspaceId(workspaceId);setError('');}catch(e){if(currentWorkspaceId.current===workspaceId)setError(e instanceof Error?e.message:'Could not load records.');}finally{if(currentWorkspaceId.current===workspaceId)setLoading(false)}},[workspaceId]);
  useEffect(()=>{if(workspaceId){setLoading(true);setData(empty);setFieldData(emptyFieldData);setCustomDraft({});setMembers([]);setUnreadCount(0);void load()}},[load,workspaceId]);
  async function mutate(method:'POST'|'PATCH'|'DELETE',body:object,success:string){setSaving(true);setError('');setNotice('');try{const r=await fetch('/api/crm',{method,headers:{'Content-Type':'application/json','x-workspace-id':workspaceId},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Save failed.');await load();setNotice(success);return j;}catch(e){setError(e instanceof Error?e.message:'Save failed.');return null;}finally{setSaving(false)}}
@@ -85,9 +111,8 @@ export default function Home(){
    return false;
   }
   if (action === 'logout') {
-   retainIntakeDrafts(null);
-   setAccount(null);
-   setWorkspaceId('');
+   clearSession();
+   sessionChannel.current?.postMessage('signed-out');
   } else {
    await refreshAccount();
   }
@@ -105,7 +130,7 @@ export default function Home(){
  const recordName=(type:string,id:number)=>type==='company'?company(id)?.name:type==='person'?person(id)?.name:data.deals.find(x=>x.id===id)?.name;
  const navigate=(next:Section)=>{setSection(next);setTarget(null);setNotice('');const url=new URL(window.location.href);if(next!=='Lists')url.searchParams.delete('list');url.searchParams.delete('recordType');url.searchParams.delete('recordId');window.history.replaceState(null,'',url)};
  if(account===undefined)return <main className="authscreen">Loading sign-in…</main>;
- if(!account)return <AuthScreen onSignedIn={refreshAccount} invited={!!inviteToken}/>;
+ if(!account)return <AuthScreen onSignedIn={async()=>{sessionChannel.current?.postMessage('signed-in');await refreshAccount()}} invited={!!inviteToken}/>;
  if(inviteToken)return <InviteAcceptance token={inviteToken} email={account.user.email} onJoined={async id=>{const url=new URL(window.location.href);url.searchParams.delete('invite');url.searchParams.set('workspace',id);window.history.replaceState(null,'',url);setWorkspaceId(id);setInviteToken('');await refreshAccount()}} onSignOut={async()=>{await authAction('logout',{})}}/>;
  if(!account.workspaces.length)return <WorkspaceSetup onCreated={refreshAccount}/>;
 

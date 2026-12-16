@@ -82,13 +82,14 @@ try {
   const noOrigin = await crmPost(new Request(`${origin}/api/crm`, { method: 'POST', headers: { cookie: owner.cookie, 'x-workspace-id': owner.workspaceId }, body: JSON.stringify({ type: 'company', name: 'No origin' }) }));
   assert.equal(noOrigin.status, 403);
 
-  const intakeDetails = { type: 'intake', requestId: randomUUID(), name: 'Fictional clinic intake', assigneeId: users[1], dueDate: '2000-03-05' };
+  const intakeDetails = { type: 'intake', preparedBy: users[0], requestId: randomUUID(), name: 'Fictional clinic intake', assigneeId: users[1], dueDate: '2000-03-05' };
   const newRecords = { companyName: 'Fictional clinic', domain: 'fictional-clinic.example.test', personName: 'Fictional lead', email: 'lead@example.test' };
   const intake = { ...intakeDetails, ...newRecords };
   type IntakePayload = typeof intakeDetails & (typeof newRecords | { companyId: number; personId: number });
   const submit = (body: IntakePayload = intake) =>
     call(crmPost, 'POST', body, owner.cookie, owner.workspaceId);
   const read = (id: number) => call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId, `?intake=${id}`);
+  assert.equal((await submit({ ...intake, preparedBy: users[1] })).response.status, 403);
   const [first, retry] = await Promise.all([submit(), submit()]);
   assert.deepEqual([first.response.status, retry.response.status].sort(), [200, 201]);
   assert.deepEqual(first.data, retry.data);
