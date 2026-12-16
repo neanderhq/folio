@@ -1,3 +1,5 @@
+import { stageOutcome } from '../shared/pipelines';
+import { eventStageLabel, findPipeline, selectPipelineStage } from './pipelines';
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, notExists, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -234,7 +236,7 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
       const company = await getRecord(tx, workspaceId, 'company', Number(selected.companyId)); active(company);
       const person = await getRecord(tx, workspaceId, 'person', Number(selected.personId)); active(person);
       if ((person as typeof people.$inferSelect).companyId !== selected.companyId) throw new LifecycleError('The selected person must belong to the selected company.', 409);
-      if (selected.stage === 'Lost' && !selected.lostReason) throw new LifecycleError('A Lost deal needs a reason.', 409);
+      if (stageOutcome(String(selected.stage)) === 'lost' && !selected.lostReason) throw new LifecycleError('A Lost deal needs a reason.', 409);
     }
     for (const [fieldId, item] of preview.byField) {
       if (!item.source) continue;
@@ -259,11 +261,19 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
       await tx.update(deals).set({ personId: targetId, companyId: Number(selected.companyId), version: sql`${deals.version} + 1` }).where(and(eq(deals.workspaceId, workspaceId), eq(deals.personId, sourceId)));
       await tx.update(deals).set({ companyId: Number(selected.companyId), version: sql`${deals.version} + 1` }).where(and(eq(deals.workspaceId, workspaceId), eq(deals.personId, targetId), ne(deals.companyId, Number(selected.companyId))));
     } else {
-      if ((target as typeof deals.$inferSelect).stage !== selected.stage) {
-        await checkStageRequirements(tx, workspaceId, targetId, String(selected.stage), selected);
+      const deal = target as typeof deals.$inferSelect;
+      const pipeline = await findPipeline(tx, workspaceId, deal.pipelineId);
+      const nextStage = deal.stage === selected.stage ? undefined : selectPipelineStage(pipeline, selected.stage);
+      if (nextStage) await checkStageRequirements(tx, workspaceId, targetId, nextStage.id, selected);
+      await tx.update(deals).set({ intakeRestricted, name: String(selected.name), companyId: Number(selected.companyId), personId: Number(selected.personId), stage: String(selected.stage), owner: String(selected.owner), valueCents: Number(selected.valueCents), currency: String(selected.currency), lostReason: selected.lostReason as string | null, wonClosedAt: stageOutcome(String(selected.stage)) === 'won' ? selected.wonClosedAt as Date | null : null, version: target.version + 1 }).where(eq(deals.id, targetId));
+      if (nextStage) {
+        const priorStage = pipeline.stages.find(stage => stage.id === deal.stage);
+        await tx.insert(dealStageEvents).values({
+          workspaceId, dealId: targetId, fromStage: deal.stage, toStage: nextStage.id,
+          fromLabel: priorStage ? eventStageLabel(pipeline, priorStage) : deal.stage,
+          toLabel: eventStageLabel(pipeline, nextStage), lostReason: selected.lostReason as string | null,
+        });
       }
-      await tx.update(deals).set({ intakeRestricted, name: String(selected.name), companyId: Number(selected.companyId), personId: Number(selected.personId), stage: String(selected.stage), owner: String(selected.owner), valueCents: Number(selected.valueCents), currency: String(selected.currency), lostReason: selected.lostReason as string | null, wonClosedAt: selected.stage === 'Won' ? selected.wonClosedAt as Date | null : null, version: target.version + 1 }).where(eq(deals.id, targetId));
-      if ((target as typeof deals.$inferSelect).stage !== selected.stage) await tx.insert(dealStageEvents).values({ workspaceId, dealId: targetId, fromStage: (target as typeof deals.$inferSelect).stage, toStage: String(selected.stage), lostReason: selected.lostReason as string | null });
     }
     if (type !== 'company') await reconcileNoteImports(tx, workspaceId, type, sourceId, targetId);
     await tx.update(notes).set({ targetId }).where(and(eq(notes.workspaceId, workspaceId), eq(notes.targetType, type), eq(notes.targetId, sourceId)));

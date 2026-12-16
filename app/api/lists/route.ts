@@ -1,3 +1,4 @@
+import { workspacePipelines } from '../../../server/pipelines';
 import { NextResponse } from 'next/server';
 import { and, eq, isNull, sql, inArray } from 'drizzle-orm';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
@@ -74,7 +75,7 @@ export async function GET(request: Request) { try {
     const ids = definitions.map(f => f.id), recordIds = entries.filter(e => records.has(e.recordId)).map(e => e.recordId);
     const values = ids.length && recordIds.length ? await tx.select().from(customValues).where(and(eq(customValues.workspaceId, access.workspaceId), inArray(customValues.fieldId, ids), inArray(customValues.recordId, recordIds))) : [];
     const enriched = entries.filter(e => records.has(e.recordId)).map(e => ({ ...e, record: { ...records.get(e.recordId)!, customValues: Object.fromEntries(values.filter(v => v.recordId === e.recordId).map(v => [v.fieldId, v.value])) } }));
-    const fields = businessFields(definitions), viewResults = Object.fromEntries(views.map(v => { const evaluated = evaluateView(enriched, v.config, fields, list.objectType); return [v.id, { entryIds: evaluated.rows.map(e => e.id), issues: evaluated.issues }]; }));
+    const fields = businessFields(definitions, await workspacePipelines(tx, access.workspaceId)), viewResults = Object.fromEntries(views.map(v => { const evaluated = evaluateView(enriched, v.config, fields, list.objectType); return [v.id, { entryIds: evaluated.rows.map(e => e.id), issues: evaluated.issues }]; }));
     return NextResponse.json({ lists, list, entries: enriched, views, fields, viewResults, grants: listGrants, canWrite: access.role !== 'Viewer' && (creator || list.visibility === 'shared' || grant?.access === 'Editor'), canGrant: creator });
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
 } catch (e) { return fail(e); } }
@@ -118,7 +119,7 @@ export async function POST(request: Request) { try {
       if (!current) throw new AccessError('View not found.', 404);
       if (b.version !== undefined && b.version !== current.version) throw new AccessError('This shared view changed. Your draft is retained; reload the saved view before retrying.', 409);
       const definitions = context.list.objectType === 'deal' ? await tx.select().from(customFields).where(and(eq(customFields.workspaceId, access.workspaceId), eq(customFields.objectType, 'deal'))) : [];
-      let config: ListViewConfig; try { config = normalizeViewConfig(b.config, context.list.objectType, businessFields(definitions)); } catch(e) { throw new AccessError(e instanceof Error ? e.message : 'Invalid view.', 400); }
+      let config: ListViewConfig; try { config = normalizeViewConfig(b.config, context.list.objectType, businessFields(definitions, await workspacePipelines(tx, access.workspaceId))); } catch(e) { throw new AccessError(e instanceof Error ? e.message : 'Invalid view.', 400); }
       if(config.version === 2 && b.version === undefined) throw new AccessError('Reload the saved view before saving business filters.', 409);
       return (await tx.update(crmListViews).set({ config, version: current.version + 1 }).where(eq(crmListViews.id, current.id)).returning())[0];
     });

@@ -3,18 +3,19 @@ import { AppButton, AppInput, AppTextarea } from "./controls";
 import { createContext, useContext, useEffect, useState, type FormEvent } from 'react';
 import { Dialog } from './workspace-ui';
 import { AttioButton } from '../src/neander-design-pack/attio/2.0.0/AttioBlocks';
-import { CURRENCIES, STAGES } from '../shared/crm';
+import { CURRENCIES } from '../shared/crm';
+import { DEFAULT_PIPELINE, DEFAULT_PIPELINE_ID, stageName, stageOutcome, type Pipeline } from '../shared/pipelines';
 import { fieldInput, type FieldData } from './custom-fields-section';
 import type { CustomValue } from '../shared/custom-fields';
 import type { Stage } from '../shared/stage-requirements';
 
 type RecordType = 'company' | 'person' | 'deal' | 'note';
-type RecordData = { id: number; version: number; name?: string; domain?: string | null; description?: string | null; email?: string | null; companyId?: number; personId?: number; stage?: string; owner?: string; valueCents?: number; currency?: string; lostReason?: string | null; body?: string };
+type RecordData = { id: number; version: number; name?: string; domain?: string | null; description?: string | null; email?: string | null; companyId?: number; personId?: number; pipelineId?: string; stage?: string; owner?: string; valueCents?: number; currency?: string; lostReason?: string | null; body?: string };
 type Option = { id: number; name: string; companyId?: number };
 export type StageMove = { stage: string; lostReason: string; error: string };
 export const RecordEditorFields = createContext<FieldData | undefined>(undefined);
-function draftOf(record: RecordData) { return { name: record.name || '', domain: record.domain || '', description: record.description || '', email: record.email || '', companyId: String(record.companyId || ''), personId: String(record.personId || ''), stage: record.stage || 'Lead', owner: record.owner || '', value: String((record.valueCents || 0) / 100), currency: record.currency || 'USD', lostReason: record.lostReason || '', body: record.body || '' }; }
-export default function RecordEditor({ type, record, workspaceId, companies, people, canWrite, stageMove, onClose, onSaved, onRefresh }: { type: RecordType; record: RecordData; workspaceId: string; companies: Option[]; people: Option[]; canWrite: boolean; stageMove?: StageMove; onClose?: () => void; onSaved: () => Promise<void>; onRefresh: () => Promise<void> }) {
+function draftOf(record: RecordData) { return { name: record.name || '', domain: record.domain || '', description: record.description || '', email: record.email || '', companyId: String(record.companyId || ''), personId: String(record.personId || ''), pipelineId: record.pipelineId ?? DEFAULT_PIPELINE_ID, stage: record.stage || 'Lead', owner: record.owner || '', value: String((record.valueCents || 0) / 100), currency: record.currency || 'USD', lostReason: record.lostReason || '', body: record.body || '' }; }
+export default function RecordEditor({ type, record, workspaceId, companies, people, pipelines = [DEFAULT_PIPELINE], canWrite, stageMove, onClose, onSaved, onRefresh }: { type: RecordType; record: RecordData; workspaceId: string; companies: Option[]; people: Option[]; pipelines?: Pipeline[]; canWrite: boolean; stageMove?: StageMove; onClose?: () => void; onSaved: () => Promise<void>; onRefresh: () => Promise<void> }) {
   const fieldData = useContext(RecordEditorFields);
   const [editing,setEditing]=useState(Boolean(stageMove));
   const [draft, setDraft] = useState(() => ({ ...draftOf(record), ...(stageMove && { stage: stageMove.stage, lostReason: stageMove.lostReason }) }));
@@ -25,6 +26,7 @@ export default function RecordEditor({ type, record, workspaceId, companies, peo
   const [reviewed, setReviewed] = useState<RecordData | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const moving = type === 'deal' && draft.stage !== (reviewed ?? record).stage;
+  const pipeline = pipelines.find(item => item.id === draft.pipelineId) ?? DEFAULT_PIPELINE;
   const requiredKeys = moving ? fieldData?.stageRequirements?.[draft.stage as Stage] : undefined;
   const requiredFields = fieldData?.fields.filter(field => field.objectType === 'deal' && !field.archivedAt && requiredKeys?.includes(field.id)) ?? [];
   function openEditor() {
@@ -54,7 +56,7 @@ export default function RecordEditor({ type, record, workspaceId, companies, peo
       .map(field => [field.id, customDraft[field.id]]));
     const changes = type === 'company' ? { name: draft.name, domain: draft.domain, description: draft.description }
       : type === 'person' ? { name: draft.name, email: draft.email, companyId: draft.companyId }
-      : type === 'deal' ? { name: draft.name, companyId: draft.companyId, personId: draft.personId, stage: draft.stage, owner: draft.owner, valueCents: Number.isFinite(value) ? Math.round(value * 100) : null, currency: draft.currency, lostReason: draft.lostReason, customValues }
+      : type === 'deal' ? { name: draft.name, companyId: draft.companyId, personId: draft.personId, pipelineId: draft.pipelineId, stage: draft.stage, owner: draft.owner, valueCents: Number.isFinite(value) ? Math.round(value * 100) : null, currency: draft.currency, lostReason: draft.lostReason, customValues }
       : { body: draft.body };
     setState('pending'); setMessage('Saving…');
     try {
@@ -74,10 +76,13 @@ export default function RecordEditor({ type, record, workspaceId, companies, peo
     {type !== 'note' && <label className="field">Name<AppInput required maxLength={120} disabled={!canWrite || state === 'pending'} value={draft.name} onChange={e => field('name', e.target.value)} /></label>}
     {type === 'company' && <><label className="field">Domain<AppInput maxLength={253} disabled={!canWrite || state === 'pending'} value={draft.domain} onChange={e => field('domain', e.target.value)} /></label><label className="field">Description<AppInput maxLength={500} disabled={!canWrite || state === 'pending'} value={draft.description} onChange={e => field('description', e.target.value)} /></label></>}
     {type === 'person' && <><label className="field">Email<AppInput type="email" maxLength={254} disabled={!canWrite || state === 'pending'} value={draft.email} onChange={e => field('email', e.target.value)} /></label><label className="field">Company<select disabled={!canWrite || state === 'pending'} value={draft.companyId} onChange={e => field('companyId', e.target.value)}>{companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}</select></label></>}
-    {type === 'deal' && <><label className="field">Company<select disabled={!canWrite || state === 'pending'} value={draft.companyId} onChange={e => field('companyId', e.target.value)}>{companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}</select></label><label className="field">Person<select required disabled={!canWrite || state === 'pending'} value={draft.personId} onChange={e => field('personId', e.target.value)}><option value="">Choose person</option>{people.filter(person => String(person.companyId) === draft.companyId).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label><label className="field">Stage<select disabled={!canWrite || state === 'pending'} value={draft.stage} onChange={e => field('stage', e.target.value)}>{STAGES.map(stage => <option key={stage}>{stage}</option>)}</select></label>{draft.stage === 'Lost' && <label className="field">Lost reason<AppInput required maxLength={500} disabled={!canWrite || state === 'pending'} value={draft.lostReason} onChange={e => field('lostReason', e.target.value)} /></label>}<label className="field">Owner<AppInput required maxLength={80} disabled={!canWrite || state === 'pending'} value={draft.owner} onChange={e => field('owner', e.target.value)} /></label><label className="field">Value in currency units<AppInput required type="number" min="0" max="21474836.47" step="0.01" disabled={!canWrite || state === 'pending'} value={draft.value} onChange={e => field('value', e.target.value)} /></label><label className="field">Currency<select disabled={!canWrite || state === 'pending'} value={draft.currency} onChange={e => field('currency', e.target.value)}>{CURRENCIES.map(currency => <option key={currency}>{currency}</option>)}</select></label></>}
+    {type === 'deal' && <><label className="field">Company<select disabled={!canWrite || state === 'pending'} value={draft.companyId} onChange={e => field('companyId', e.target.value)}>{companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}</select></label><label className="field">Person<select required disabled={!canWrite || state === 'pending'} value={draft.personId} onChange={e => field('personId', e.target.value)}><option value="">Choose person</option>{people.filter(person => String(person.companyId) === draft.companyId).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>{!stageMove && <label className="field">Pipeline<select disabled={!canWrite || state === 'pending'} value={draft.pipelineId} onChange={event => {
+      const next = pipelines.find(item => item.id === event.target.value);
+      if (next) { setDraft({ ...draft, pipelineId: next.id, stage: next.stages[0].id, lostReason: '' }); setState('idle'); }
+    }}>{pipelines.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}<label className="field">Stage<select disabled={!canWrite || state === 'pending'} value={draft.stage} onChange={e => field('stage', e.target.value)}>{pipeline.stages.map(stage => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label>{stageOutcome(draft.stage) === 'lost' && <label className="field">Lost reason<AppInput required maxLength={500} disabled={!canWrite || state === 'pending'} value={draft.lostReason} onChange={e => field('lostReason', e.target.value)} /></label>}<label className="field">Owner<AppInput required maxLength={80} disabled={!canWrite || state === 'pending'} value={draft.owner} onChange={e => field('owner', e.target.value)} /></label><label className="field">Value in currency units<AppInput required type="number" min="0" max="21474836.47" step="0.01" disabled={!canWrite || state === 'pending'} value={draft.value} onChange={e => field('value', e.target.value)} /></label><label className="field">Currency<select disabled={!canWrite || state === 'pending'} value={draft.currency} onChange={e => field('currency', e.target.value)}>{CURRENCIES.map(currency => <option key={currency}>{currency}</option>)}</select></label></>}
     {type === 'note' && <label className="field">Note<AppTextarea required maxLength={2000} disabled={!canWrite || state === 'pending'} value={draft.body} onChange={e => field('body', e.target.value)} /></label>}
     {requiredFields.length > 0 && <fieldset className="custom-fieldset" disabled={!canWrite || state === 'pending'}>
-      <legend>Required for {draft.stage}</legend>
+      <legend>Required for {stageName(pipelines,draft.stage)}</legend>
       {requiredFields.map(field => {
         const stored = fieldData?.values.find(value => value.fieldId === field.id && value.recordId === record.id)?.value;
         const value = Object.hasOwn(customDraft, field.id) ? customDraft[field.id] : stored ?? null;
@@ -96,7 +101,7 @@ export default function RecordEditor({ type, record, workspaceId, companies, peo
       {type === 'company' && <><dt>Domain</dt><dd>{reviewed.domain || 'Not set'}</dd><dt>Description</dt><dd>{reviewed.description || 'Not set'}</dd></>}
       {type === 'person' && <><dt>Email</dt><dd>{reviewed.email || 'Not set'}</dd></>}
       {(type === 'person' || type === 'deal') && <><dt>Company</dt><dd>{companies.find(item=>item.id===reviewed.companyId)?.name || 'Unavailable'}</dd></>}
-      {type === 'deal' && <><dt>Person</dt><dd>{people.find(item=>item.id===reviewed.personId)?.name || 'Unavailable'}</dd><dt>Stage</dt><dd>{reviewed.stage}</dd><dt>Owner</dt><dd>{reviewed.owner}</dd><dt>Value</dt><dd>{new Intl.NumberFormat('en-US',{style:'currency',currency:reviewed.currency || 'USD'}).format((reviewed.valueCents || 0)/100)}</dd>{reviewed.lostReason && <><dt>Lost reason</dt><dd>{reviewed.lostReason}</dd></>}</>}
+      {type === 'deal' && <><dt>Person</dt><dd>{people.find(item=>item.id===reviewed.personId)?.name || 'Unavailable'}</dd><dt>Stage</dt><dd>{stageName(pipelines, reviewed.stage ?? '')}</dd><dt>Owner</dt><dd>{reviewed.owner}</dd><dt>Value</dt><dd>{new Intl.NumberFormat('en-US',{style:'currency',currency:reviewed.currency || 'USD'}).format((reviewed.valueCents || 0)/100)}</dd>{reviewed.lostReason && <><dt>Lost reason</dt><dd>{reviewed.lostReason}</dd></>}</>}
     </dl></section>}
   </form></Dialog></>;
 }

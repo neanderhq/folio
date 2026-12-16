@@ -1,3 +1,4 @@
+import { requireWorkspaceStage } from '../../../server/pipelines';
 import { NextResponse } from 'next/server';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
@@ -30,6 +31,7 @@ export async function POST(request: Request) { try {
     await tx.execute(followupLock(workspaceId));
     const [acting] = await tx.select().from(memberships).where(and(eq(memberships.workspaceId, workspaceId), eq(memberships.userId, user.id))).for('share');
     if (acting?.role !== 'Admin') throw new AccessError('Only current Admins manage follow-up rules.', 403);
+    await requireWorkspaceStage(tx, workspaceId, input.stage);
     if (input.enabled) await writableAssignee(tx, workspaceId, input.assigneeId);
     if (b.id) {
       if (typeof b.id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(b.id)) throw new AccessError('Rule not found.', 404);

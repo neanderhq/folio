@@ -1,11 +1,13 @@
-import { CURRENCIES, STAGES } from './crm';
+import { CURRENCIES } from './crm';
+import { DEFAULT_PIPELINE, type Pipeline } from './pipelines';
 import { LIST_COLUMNS, LIST_STAGES, type ListViewConfig } from './lists';
-export type ViewField = { key: string; label: string; kind: string; options: string[]; archived: boolean };
+export type ViewField = { key: string; label: string; kind: string; options: string[]; optionLabels?: Record<string,string>; archived: boolean };
 export type ViewCondition = { field: string; operator: string; value?: string | number | boolean };
 export type BusinessEntry = { id: string; recordId: number; stage: string; note: string | null; createdAt: string | Date; record: { id: number; name: string; stage?: string; owner?: string; currency?: string; valueCents?: number; customValues?: Record<string, string | number | boolean> } };
 export type CustomDefinition = { id: string; name: string; kind: string; options: string[]; archivedAt: Date | string | null };
-export function businessFields(custom: CustomDefinition[]): ViewField[] {
- return [{ key: 'name', label: 'Name', kind: 'text', options: [], archived: false }, { key: 'canonicalStage', label: 'Deal pipeline stage', kind: 'single_select', options: [...STAGES], archived: false }, { key: 'owner', label: 'Owner label', kind: 'text', options: [], archived: false }, { key: 'currency', label: 'Currency', kind: 'single_select', options: [...CURRENCIES], archived: false }, { key: 'value', label: 'Deal value', kind: 'number', options: [], archived: false }, ...custom.map(f => ({ key: 'custom:'+f.id, label: f.name, kind: f.kind, options: f.options, archived: !!f.archivedAt }))];
+export function businessFields(custom: CustomDefinition[], pipelines: Pipeline[] = [DEFAULT_PIPELINE]): ViewField[] {
+ const stages = pipelines.flatMap(pipeline => pipeline.stages.map(stage => [stage.id, pipelines.length > 1 ? `${pipeline.name} · ${stage.name}` : stage.name] as const));
+ return [{ key: 'name', label: 'Name', kind: 'text', options: [], archived: false }, { key: 'canonicalStage', label: 'Deal pipeline stage', kind: 'single_select', options: stages.map(([id])=>id), optionLabels: Object.fromEntries(stages), archived: false }, { key: 'owner', label: 'Owner label', kind: 'text', options: [], archived: false }, { key: 'currency', label: 'Currency', kind: 'single_select', options: [...CURRENCIES], archived: false }, { key: 'value', label: 'Deal value', kind: 'number', options: [], archived: false }, ...custom.map(f => ({ key: 'custom:'+f.id, label: f.name, kind: f.kind, options: f.options, archived: !!f.archivedAt }))];
 }
 export function operators(field: ViewField) { return ['isEmpty','isSet','eq','neq', ...(['number','date'].includes(field.kind) ? ['gt','gte','lt','lte'] : ['checkbox','single_select'].includes(field.kind) ? [] : ['contains'])]; }
 export const operatorLabels: Record<string,string> = { isEmpty:'is empty', isSet:'is set', eq:'equals', neq:'does not equal', contains:'contains', gt:'greater than', gte:'at least', lt:'less than', lte:'at most' };

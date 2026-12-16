@@ -1,6 +1,4 @@
-import type { STAGES } from './crm';
-
-export type Stage = typeof STAGES[number];
+export type Stage = string;
 export type StageRequirements = Partial<Record<Stage, string[]>>;
 export const dealFields = {
   name: 'Deal name',

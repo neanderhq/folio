@@ -1,3 +1,4 @@
+import { DEFAULT_PIPELINE_ID, type PipelineStage } from '../shared/pipelines';
 import type { ListViewConfig } from '../shared/lists';
 import { pgTable, serial, varchar, text, integer, timestamp, date, boolean, index, uuid, primaryKey, jsonb, uniqueIndex } from 'drizzle-orm/pg-core';
 
@@ -22,12 +23,20 @@ export const people = pgTable('people', {
   email: varchar('email', { length: 254 }), companyId: integer('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }), version: integer('version').notNull().default(1),
   deletedAt: timestamp('deleted_at', { withTimezone: true }), mergedIntoId: integer('merged_into_id'), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('people_company_idx').on(t.companyId), index('people_name_idx').on(t.name)]);
+export const dealPipelines = pgTable('crm_deal_pipelines', {
+  workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  id: varchar('id', { length: 36 }).notNull(),
+  name: varchar('name', { length: 80 }).notNull(),
+  version: integer('version').notNull().default(1),
+  stages: jsonb('stages').$type<PipelineStage[]>().notNull(),
+}, t => [primaryKey({ columns: [t.workspaceId, t.id] })]);
 export const deals = pgTable('deals', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
   intakeRestricted: boolean('intake_restricted').notNull().default(false),
   id: serial('id').primaryKey(), name: varchar('name', { length: 120 }).notNull(),
   companyId: integer('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   personId: integer('person_id').notNull().references(() => people.id, { onDelete: 'restrict' }),
+  pipelineId: varchar('pipeline_id', { length: 36 }).notNull().default(DEFAULT_PIPELINE_ID),
   stage: varchar('stage', { length: 20 }).notNull().default('Lead'),
   owner: varchar('owner', { length: 80 }).notNull(), valueCents: integer('value_cents').notNull().default(0),
   currency: varchar('currency', { length: 3 }).notNull().default('USD'),
@@ -42,6 +51,8 @@ export const dealStageEvents = pgTable('deal_stage_events', {
   dealId: integer('deal_id').notNull().references(() => deals.id, { onDelete: 'cascade' }),
   fromStage: varchar('from_stage', { length: 20 }),
   toStage: varchar('to_stage', { length: 20 }).notNull(),
+  fromLabel: varchar('from_label', { length: 160 }),
+  toLabel: varchar('to_label', { length: 160 }),
   changedAt: timestamp('changed_at', { withTimezone: true }).defaultNow().notNull(),
   lostReason: varchar('lost_reason', { length: 500 }),
 }, t => [index('deal_stage_events_workspace_idx').on(t.workspaceId, t.dealId, t.changedAt)]);

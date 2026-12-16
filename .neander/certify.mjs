@@ -23,7 +23,7 @@ async function request(path, expected, method = 'GET', body) {
   return response;
 }
 
-async function checkStageRoles(settings, transition, asMember) {
+async function checkStageRoles(settings, transition, asMember, pipeline) {
   const address = `folio-stage-${run}@${email.split('@')[1]}`;
   const credentials = { address, password: randomUUID() + 'aA1!' };
   const inbox = await mail('/accounts', 201, { method: 'POST', body: credentials });
@@ -48,6 +48,7 @@ async function checkStageRoles(settings, transition, asMember) {
     await request('/api/auth', 200, 'POST', { action: 'setMember', email: address, role: 'Viewer' });
     cookie = memberCookie;
     assert.equal(await readRole(), 'Viewer');
+    await request('/api/pipelines', 403, 'POST', pipeline);
     await request('/api/crm', 200);
     await request('/api/custom-fields', 403, 'PATCH', settings);
     await request('/api/crm', 403, 'PATCH', { ...transition, version: moved.version, stage: 'Discovery' });
@@ -247,6 +248,50 @@ async function verifyNoteImport(company) {
   }
 }
 
+async function checkNamedPipelines(crm, company, person, adminId) {
+  const configure = async (body, status = 200) => (await (await request('/api/pipelines', status, 'POST', body)).json()).pipeline;
+  const outcomeStages = [{ name: 'Won', outcome: 'won' }, { name: 'Lost', outcome: 'lost' }];
+  const first = await configure({ name: 'Home service', stages: [
+    { name: 'Site scheduled', outcome: 'open' }, { name: 'Work reviewed', outcome: 'open' }, ...outcomeStages,
+  ] });
+  const second = await configure({ name: 'Carrier onboarding', stages: [
+    { name: 'Documents collected', outcome: 'open' }, { name: 'Dispatch approved', outcome: 'open' }, ...outcomeStages,
+  ] });
+  const create = (name, pipeline) => crm(201, 'POST', { type: 'deal', name, companyId: company.id, personId: person.id,
+    owner: 'Fictional owner', pipelineId: pipeline.id, stage: pipeline.stages[0].id, valueCents: 1000 });
+  const firstDeal = await create('Fictional service deal', first);
+  const secondDeal = await create('Fictional carrier deal', second);
+  const readHistory = async (id) => (await (await request('/api/deals/history?dealId=' + id, 200)).json()).events;
+  const rule = { name: 'Service review follow-up', title: 'Confirm fictional service', assigneeId: adminId, offsetDays: 1,
+    timeZone: 'UTC', enabled: true, stage: first.stages[1].id };
+  await request('/api/followups', 200, 'POST', rule);
+  const transition = { type: 'deal', id: firstDeal.id, version: firstDeal.version, stage: second.stages[1].id };
+  const before = await crm(200);
+  const history = await readHistory(firstDeal.id);
+  await crm(400, 'PATCH', transition);
+  assert.deepEqual(await crm(200), before, 'Foreign stage cannot change the deal or create a follow-up');
+  assert.deepEqual(await readHistory(firstDeal.id), history, 'Foreign stage creates no history');
+  await configure({ ...first, stages: first.stages.slice(1) }, 409);
+  const moved = await crm(200, 'PATCH', { ...transition, stage: first.stages[1].id });
+  assert.equal(moved.stage, first.stages[1].id);
+  const after = await crm(200);
+  assert.ok(after.tasks.some(task => task.targetId === firstDeal.id && task.title === rule.title));
+  const [lead, review, won, lost] = first.stages;
+  const renamed = await configure({ ...first, stages: [{ ...review, name: 'Work checked' }, lead, won, lost] });
+  assert.deepEqual(renamed.stages.map(stage => stage.id), [review.id, lead.id, won.id, lost.id]);
+  assert.equal((await readHistory(firstDeal.id)).at(-1).toLabel, 'Home service · Work reviewed');
+  const home = workspaceId;
+  const other = await (await request('/api/auth', 201, 'POST', { action: 'createWorkspace', name: 'Fictional pipeline isolation ' + run })).json();
+  try {
+    workspaceId = other.workspace.id;
+    await configure({ ...renamed, name: 'Foreign pipeline change' }, 400);
+    assert.equal((await crm(200)).pipelines.length, 1);
+  } finally {
+    workspaceId = home;
+  }
+  return { first: renamed, firstDeal, second, secondDeal };
+}
+
 let reference;
 try {
   const profile = await (await request('/api/auth', 200)).json();
@@ -274,6 +319,7 @@ try {
   }
   const crm = async (status, method = 'GET', body, query = '') => (await request('/api/crm' + query, status, method, body)).json();
   const stagePerson = await crm(201, 'POST', { type: 'person', name: 'Fictional stage contact', companyId: company.id });
+  const namedPipelines = await checkNamedPipelines(crm, company, stagePerson, profile.user.id);
   const qualification = await (await request('/api/custom-fields', 201, 'POST', {
     objectType: 'deal', kind: 'checkbox', name: 'Qualification confirmed', required: false, unique: false,
   })).json();
@@ -303,7 +349,7 @@ try {
     await crm(409, 'PATCH', correction);
     await crm(200, 'PATCH', { ...correction, version: saved.version });
     return saved;
-  });
+  }, namedPipelines.first);
   assert.deepEqual(await readDeal(), moved, 'Corrected deal persists unchanged after retry');
   const events = await history();
   assert.equal(events.length, beforeEvents.length + 1);
@@ -428,10 +474,10 @@ try {
     const makeStale = row => crm(200, 'PATCH', { type: 'deal', ...row, owner: 'Changed during browser preview' });
     await checkHostedIntake({
       origin: origin.origin, cookie, workspaceId, company, person, user: profile.user.id, readCrm: () => crm(200), browserDeal,
-      stageBatch: { name: batchName, deals: batchDeals, unrelated, makeStale },
+      stageBatch: { name: batchName, deals: batchDeals, unrelated, makeStale }, namedPipelines,
     });
   }
-  reference += '; stage requirements reject atomically and persist zero/false with one follow-up across retries; lead intake replay and both handoff outcomes';
+  reference += '; distinct named pipelines, scoped move and follow-ups, history rename snapshots and retirement guard; stage requirements reject atomically and persist zero/false with one follow-up across retries; lead intake replay and both handoff outcomes';
 } finally {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
 }

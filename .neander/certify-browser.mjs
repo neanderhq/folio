@@ -203,7 +203,7 @@ async function checkStageBatch({ page, readCrm, stageBatch, check }) {
   await page.reload();
 }
 
-export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal, stageBatch }) {
+export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal, stageBatch, namedPipelines }) {
   const runtime = '/certification-browser/probe.mjs';
   const { verifyBrowser } = await import(runtime);
   await verifyBrowser({ origin, cookie, scenario: 'folio-intake-booking-recovery' }, async (page, check) => {
@@ -262,6 +262,30 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
     check('lost-draft-survives-rejection-and-unrelated-field-save', true);
     await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
     await checkStageBatch({ page, readCrm, stageBatch, check });
+    if (namedPipelines) {
+      const { first, firstDeal, second, secondDeal } = namedPipelines;
+      await page.reload();
+      await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+      const pipeline = page.getByRole('combobox', { name: 'Pipeline', exact: true });
+      await pipeline.selectOption(first.id);
+      const board = page.locator('.board');
+      assert.deepEqual(await board.getByRole('heading', { level: 2 }).allTextContents(), first.stages.map(stage => stage.name));
+      await board.getByRole('button', { name: firstDeal.name, exact: true }).waitFor();
+      assert.equal(await board.getByRole('button', { name: secondDeal.name, exact: true }).count(), 0);
+      await pipeline.selectOption(second.id);
+      assert.deepEqual(await board.getByRole('heading', { level: 2 }).allTextContents(), second.stages.map(stage => stage.name));
+      await board.getByRole('button', { name: secondDeal.name, exact: true }).waitFor();
+      const stage = board.getByRole('combobox', { name: `Stage for ${secondDeal.name}`, exact: true });
+      const saved = page.waitForResponse(response => response.request().method() === 'PATCH' && new URL(response.url()).pathname === '/api/crm');
+      await stage.selectOption(second.stages[1].id);
+      assert.equal((await saved).status(), 200);
+      await page.reload();
+      await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+      await pipeline.selectOption(second.id);
+      assert.equal(await stage.inputValue(), second.stages[1].id);
+      assert.equal((await readCrm()).deals.find(deal => deal.id === secondDeal.id).pipelineId, second.id);
+      check('independent-pipeline-columns-deals-and-stage-persistence', true);
+    }
     await checkIntakeRecovery({ page, origin, company, person, user, readCrm });
     check('intake-correction-replay-and-booking', true);
     await checkIntakeDraftSignOut({ page, origin, company, person, user });
