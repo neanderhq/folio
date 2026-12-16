@@ -53,7 +53,10 @@ export async function checkIntakeRecovery({ page, origin, company, person, user,
   await page.reload();
   await navigation.getByRole('button', { name: 'Tasks', exact: true }).click();
   const myTasks = page.locator('.panel').filter({ has: page.getByRole('heading', { name: 'My tasks · All', exact: true }) });
-  await myTasks.getByRole('button', { name: dealName, exact: true }).waitFor();
+  await myTasks.getByRole('button')
+    .filter({ has: page.getByText('Lead intake follow-up', { exact: true }) })
+    .filter({ has: page.getByText(dealName, { exact: true }) })
+    .waitFor();
   const records = await readCrm();
   const matchedDeals = records.deals.filter(deal => deal.name === dealName);
   assert.deepEqual(matchedDeals.map(deal => deal.id), [committed.dealId], 'One persisted intake deal');

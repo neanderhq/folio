@@ -63,12 +63,34 @@ async function main() {
   rule=(await call(rulePost,admin,{...rule,title:'Recovered follow-up'})).data.rule;
   deal=(await call(crmPatch,admin,{type:'deal',id:deal.id,version:deal.version,stage:'Proposal'},'PATCH')).data;
   assert.equal((await call(ruleGet,admin)).data.history.length,3);
-  await call(rulePost,admin,{...rule,enabled:false});
+  const disabled = await call(rulePost, admin, { ...rule, enabled: false });
+  assert.equal(disabled.status, 200);
   deal=(await call(crmPatch,admin,{type:'deal',id:deal.id,version:deal.version,stage:'Discovery'},'PATCH')).data;
   deal=(await call(crmPatch,admin,{type:'deal',id:deal.id,version:deal.version,stage:'Proposal'},'PATCH')).data;
-  assert.equal((await call(ruleGet,admin)).data.history.length,3);
+  const ordinaryHistory = (await call(ruleGet, admin)).data.history;
+  assert.deepEqual(ordinaryHistory.map((execution: { dealId: number }) => execution.dealId), [deal.id, deal.id, deal.id]);
+
+  assert.equal((await call(rulePost, admin, { ...disabled.data.rule, enabled: true })).status, 200);
+  const intake = await call(crmPost, admin, {
+    type: 'intake', requestId: randomUUID(), name: 'Fictional clinic intake', companyId: company.id,
+    personId: person.id, assigneeId: member.user, dueDate: '2027-03-05',
+  });
+  assert.equal(intake.status, 201);
+  const intakeDealId = intake.data.dealId;
+  const intakeMove = await call(crmPatch, admin, {
+    type: 'deal', id: intakeDealId, version: 1, stage: 'Proposal',
+  }, 'PATCH');
+  assert.equal(intakeMove.status, 200);
+  const writerHistory = await call(ruleGet, m);
+  assert.equal(writerHistory.status, 200);
+  assert.equal(writerHistory.data.history.length, ordinaryHistory.length + 1);
+  assert.equal(writerHistory.data.history[0].dealId, intakeDealId);
+  const viewerHistory = await call(ruleGet, v);
+  assert.equal(viewerHistory.status, 200);
+  assert.deepEqual(viewerHistory.data.history, ordinaryHistory);
+
   assert.equal(dueDate(new Date('2026-03-08T04:30:00Z'),'America/New_York',1),'2026-03-08');assert.equal(dueDate(new Date('2026-03-08T04:30:00Z'),'Asia/Kolkata',1),'2026-03-09');
-  console.log('Follow-ups passed: persisted rule/task/history, roles/isolation, fixed identity, timezone/DST, no-op/replay/re-entry, notices, stale rule, downgraded assignee, actual task-failure atomic rollback/recovery and disable.');
+  console.log('Follow-ups passed: persisted rule/task/history, roles/isolation, fixed identity, timezone/DST, no-op/replay/re-entry, notices, stale rule, downgraded assignee, actual task-failure atomic rollback/recovery, disable and intake history visibility.');
  } finally {
   await db.query(`DROP TRIGGER IF EXISTS ${trigger} ON tasks`);await db.query(`DROP FUNCTION IF EXISTS ${trigger}()`);
   for(const a of accounts){

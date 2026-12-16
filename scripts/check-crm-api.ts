@@ -82,9 +82,12 @@ try {
   const noOrigin = await crmPost(new Request(`${origin}/api/crm`, { method: 'POST', headers: { cookie: owner.cookie, 'x-workspace-id': owner.workspaceId }, body: JSON.stringify({ type: 'company', name: 'No origin' }) }));
   assert.equal(noOrigin.status, 403);
 
-  const intake = { type: 'intake', requestId: randomUUID(), name: 'Fictional clinic intake', companyName: 'Fictional clinic',
-    domain: 'fictional-clinic.example.test', personName: 'Fictional lead', email: 'lead@example.test', assigneeId: users[1], dueDate: '2000-03-05' };
-  const submit = (body = intake) => call(crmPost, 'POST', body, owner.cookie, owner.workspaceId);
+  const intakeDetails = { type: 'intake', requestId: randomUUID(), name: 'Fictional clinic intake', assigneeId: users[1], dueDate: '2000-03-05' };
+  const newRecords = { companyName: 'Fictional clinic', domain: 'fictional-clinic.example.test', personName: 'Fictional lead', email: 'lead@example.test' };
+  const intake = { ...intakeDetails, ...newRecords };
+  type IntakePayload = typeof intakeDetails & (typeof newRecords | { companyId: number; personId: number });
+  const submit = (body: IntakePayload = intake) =>
+    call(crmPost, 'POST', body, owner.cookie, owner.workspaceId);
   const read = (id: number) => call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId, `?intake=${id}`);
   const [first, retry] = await Promise.all([submit(), submit()]);
   assert.deepEqual([first.response.status, retry.response.status].sort(), [200, 201]);
@@ -102,12 +105,12 @@ try {
   assert.equal(queue[0].dueDate, intake.dueDate);
   const inbox = () => call(productivityGet, 'GET', undefined, viewer.cookie, owner.workspaceId);
   assert.ok((await inbox()).data.notifications.some((item: any) => item.taskId === first.data.taskId));
-  const existing = { ...intake, companyId: linked.companyId, personId: linked.personId };
+  const existing = { ...intakeDetails, companyId: linked.companyId, personId: linked.personId };
   const takeover = await submit({ ...existing, requestId: randomUUID(), name: 'Takeover lead' });
   const completed = await submit({ ...existing, requestId: randomUUID(), name: 'Completed lead' });
   assert.equal(takeover.response.status, 201);
   assert.equal(completed.response.status, 201);
-  const reused = await submit({ ...intake, requestId: randomUUID(), companyId: company.data.id, personId: memberWrite.data.id, name: 'Reused records intake' });
+  const reused = await submit({ ...intakeDetails, requestId: randomUUID(), companyId: company.data.id, personId: memberWrite.data.id, name: 'Reused records intake' });
   assert.equal(reused.response.status, 201);
   const ordinaryTask = await call(crmPost, 'POST', {
     type: 'task', targetType: 'deal', targetId: deal.data.id, title: 'Ordinary overdue task', dueDate: intake.dueDate,
