@@ -7,6 +7,8 @@ import type { Role } from './auth';
 import { visibleToRole } from './record-visibility';
 import { companies, people, deals, dealStageEvents, noteImports, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordChanges, recordLifecycleEvents, leadIntakes, memberships } from './schema';
 
+import { checkStageRequirements } from './stage-requirements';
+
 export type RecordType = 'company' | 'person' | 'deal';
 export type Resolution = 'source' | 'target';
 export class LifecycleError extends Error { constructor(message: string, public status = 400) { super(message); } }
@@ -257,6 +259,9 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
       await tx.update(deals).set({ personId: targetId, companyId: Number(selected.companyId), version: sql`${deals.version} + 1` }).where(and(eq(deals.workspaceId, workspaceId), eq(deals.personId, sourceId)));
       await tx.update(deals).set({ companyId: Number(selected.companyId), version: sql`${deals.version} + 1` }).where(and(eq(deals.workspaceId, workspaceId), eq(deals.personId, targetId), ne(deals.companyId, Number(selected.companyId))));
     } else {
+      if ((target as typeof deals.$inferSelect).stage !== selected.stage) {
+        await checkStageRequirements(tx, workspaceId, targetId, String(selected.stage), selected);
+      }
       await tx.update(deals).set({ intakeRestricted, name: String(selected.name), companyId: Number(selected.companyId), personId: Number(selected.personId), stage: String(selected.stage), owner: String(selected.owner), valueCents: Number(selected.valueCents), currency: String(selected.currency), lostReason: selected.lostReason as string | null, wonClosedAt: selected.stage === 'Won' ? selected.wonClosedAt as Date | null : null, version: target.version + 1 }).where(eq(deals.id, targetId));
       if ((target as typeof deals.$inferSelect).stage !== selected.stage) await tx.insert(dealStageEvents).values({ workspaceId, dealId: targetId, fromStage: (target as typeof deals.$inferSelect).stage, toStage: String(selected.stage), lostReason: selected.lostReason as string | null });
     }

@@ -4,10 +4,14 @@ import { getDb } from '../../../../server/db';
 import { readBodyText } from '../../../../server/request-body';
 import { recordLifecycleEvents, users } from '../../../../server/schema';
 import { and, eq, or, sql } from 'drizzle-orm';
+import { StageRequirementsError } from '../../../../server/stage-requirements';
 import { LifecycleError, mergeRecords, previewMerge, recordId, recordType, recordVersion, resolveRecord, restoreRecord, softDelete, trashRecords, type Resolution } from '../../../../server/record-lifecycle';
 
 export const dynamic = 'force-dynamic';
 function fail(error: unknown) {
+  if (error instanceof StageRequirementsError) {
+    return NextResponse.json({ error: `${error.message} Fill in the missing fields on either deal, then review the merge again.` }, { status: 422 });
+  }
   if (error instanceof AccessError || error instanceof LifecycleError) return NextResponse.json({ error: error.message }, { status: error.status });
   const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : error;
   const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : null;

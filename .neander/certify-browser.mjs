@@ -155,7 +155,7 @@ export async function checkIntakeDraftSignOut({ page, origin, company, person, u
   }
 }
 
-export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm }) {
+export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal }) {
   const runtime = '/certification-browser/probe.mjs';
   const { verifyBrowser } = await import(runtime);
   await verifyBrowser({ origin, cookie, scenario: 'folio-intake-booking-recovery' }, async (page, check) => {
@@ -163,6 +163,56 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
     start.searchParams.set('workspace', workspaceId);
     await page.goto(start.href);
     await page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }).waitFor();
+    const navigation = page.getByRole('navigation', { name: 'Workspace', exact: true });
+    await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+    const stage = page.getByLabel(`Stage for ${browserDeal.name}`, { exact: true });
+    await stage.selectOption('Proposal');
+    const correction = page.getByRole('dialog', { name: 'Complete stage change', exact: true });
+    await correction.getByRole('alert').filter({ hasText: 'Required for Proposal: Qualification confirmed.' }).waitFor();
+    assert.equal(await correction.getByRole('combobox', { name: /^Stage\b/ }).inputValue(), 'Proposal');
+    await correction.getByLabel(/Value in currency units/).fill('0');
+    await correction.getByRole('combobox', { name: /^Qualification confirmed\b/ }).selectOption('false');
+    await correction.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await correction.waitFor({ state: 'hidden' });
+    await page.reload();
+    await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+    assert.equal(await stage.inputValue(), 'Proposal');
+    assert.equal((await readCrm()).deals.find(deal => deal.id === browserDeal.id)?.valueCents, 0);
+    check('deal-stage-rejection-inline-correction-and-reload', true);
+
+    await page.getByRole('button', { name: browserDeal.name, exact: true }).click();
+    const details = page.getByRole('dialog', { name: 'Record details', exact: true });
+    await details.getByRole('button', { name: 'Edit deal', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit deal', exact: true });
+    const owner = editor.getByLabel('Owner', { exact: true });
+    const reason = editor.getByLabel('Lost reason', { exact: true });
+    const save = editor.getByRole('button', { name: 'Save changes', exact: true });
+    await editor.getByRole('combobox', { name: /^Stage\b/ }).selectOption('Lost');
+    await owner.fill('Fictional revised owner');
+    await reason.fill('Fictional budget deferred');
+    await save.click();
+    await editor.getByRole('alert').filter({ hasText: 'Required for Lost: Closure qualification.' }).waitFor();
+    assert.equal(await owner.inputValue(), 'Fictional revised owner');
+    assert.equal(await reason.inputValue(), 'Fictional budget deferred');
+    await editor.getByLabel('Closure qualification', { exact: true }).fill('Budget reviewed');
+    await save.click();
+    await editor.getByRole('status').filter({ hasText: 'Saved.' }).waitFor();
+    await editor.getByRole('button', { name: 'Close dialog', exact: true }).click();
+
+    const qualification = details.getByLabel('Closure qualification', { exact: true });
+    await qualification.and(details.locator('input[value="Budget reviewed"]')).waitFor();
+    await details.getByLabel('Qualification confirmed', { exact: true }).check();
+    await details.getByRole('button', { name: 'Save custom fields', exact: true }).click();
+    await details.getByRole('status').filter({ hasText: 'Custom fields saved.' }).waitFor();
+    await page.reload();
+    await qualification.and(details.locator('input[value="Budget reviewed"]')).waitFor();
+    assert.ok(await details.getByLabel('Qualification confirmed', { exact: true }).isChecked());
+    const lost = (await readCrm()).deals.find(deal => deal.id === browserDeal.id);
+    assert.equal(lost.stage, 'Lost');
+    assert.equal(lost.lostReason, 'Fictional budget deferred');
+    assert.equal(lost.owner, 'Fictional revised owner');
+    check('lost-draft-survives-rejection-and-unrelated-field-save', true);
+    await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
     await checkIntakeRecovery({ page, origin, company, person, user, readCrm });
     check('intake-correction-replay-and-booking', true);
     await checkIntakeDraftSignOut({ page, origin, company, person, user });
