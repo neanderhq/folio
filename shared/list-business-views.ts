@@ -1,11 +1,13 @@
-import { CURRENCIES, STAGES } from './crm';
+import { CURRENCIES } from './crm';
+import { DEFAULT_PIPELINE, type Pipeline } from './pipelines';
 import { LIST_COLUMNS, LIST_STAGES, type ListViewConfig } from './lists';
-export type ViewField = { key: string; label: string; kind: string; options: string[]; archived: boolean };
+export type ViewField = { key: string; label: string; kind: string; options: string[]; optionLabels?: Record<string,string>; archived: boolean };
 export type ViewCondition = { field: string; operator: string; value?: string | number | boolean };
 export type BusinessEntry = { id: string; recordId: number; stage: string; note: string | null; createdAt: string | Date; record: { id: number; name: string; stage?: string; owner?: string; currency?: string; valueCents?: number; customValues?: Record<string, string | number | boolean> } };
 export type CustomDefinition = { id: string; name: string; kind: string; options: string[]; archivedAt: Date | string | null };
-export function businessFields(custom: CustomDefinition[]): ViewField[] {
- return [{ key: 'name', label: 'Name', kind: 'text', options: [], archived: false }, { key: 'canonicalStage', label: 'Deal pipeline stage', kind: 'single_select', options: [...STAGES], archived: false }, { key: 'owner', label: 'Owner label', kind: 'text', options: [], archived: false }, { key: 'currency', label: 'Currency', kind: 'single_select', options: [...CURRENCIES], archived: false }, { key: 'value', label: 'Deal value', kind: 'number', options: [], archived: false }, ...custom.map(f => ({ key: 'custom:'+f.id, label: f.name, kind: f.kind, options: f.options, archived: !!f.archivedAt }))];
+export function businessFields(custom: CustomDefinition[], pipelines: Pipeline[] = [DEFAULT_PIPELINE]): ViewField[] {
+ const stages = pipelines.flatMap(pipeline => pipeline.stages.map(stage => [stage.id, pipelines.length > 1 ? `${pipeline.name} · ${stage.name}` : stage.name] as const));
+ return [{ key: 'name', label: 'Name', kind: 'text', options: [], archived: false }, { key: 'canonicalStage', label: 'Deal pipeline stage', kind: 'single_select', options: stages.map(([id])=>id), optionLabels: Object.fromEntries(stages), archived: false }, { key: 'owner', label: 'Owner label', kind: 'text', options: [], archived: false }, { key: 'currency', label: 'Currency', kind: 'single_select', options: [...CURRENCIES], archived: false }, { key: 'value', label: 'Deal value', kind: 'number', options: [], archived: false }, ...custom.map(f => ({ key: 'custom:'+f.id, label: f.name, kind: f.kind, options: f.options, archived: !!f.archivedAt }))];
 }
 export function operators(field: ViewField) { return ['isEmpty','isSet','eq','neq', ...(['number','date'].includes(field.kind) ? ['gt','gte','lt','lte'] : ['checkbox','single_select'].includes(field.kind) ? [] : ['contains'])]; }
 export const operatorLabels: Record<string,string> = { isEmpty:'is empty', isSet:'is set', eq:'equals', neq:'does not equal', contains:'contains', gt:'greater than', gte:'at least', lt:'less than', lte:'at most' };
@@ -56,5 +58,11 @@ export function evaluateView(entries: BusinessEntry[],config:ListViewConfig,fiel
  const compare=(a:string|number|boolean,b:string|number|boolean)=>typeof a==='string'&&typeof b==='string'?a.toLocaleLowerCase().localeCompare(b.toLocaleLowerCase()):a===b?0:a>b?1:-1;
  const matches=(row:BusinessEntry,f:ViewCondition)=>{const val=fieldValue(row,f.field),missing=val===null||val==='';if(f.operator==='isEmpty')return missing;if(f.operator==='isSet')return !missing;if(missing)return false;const kind=fields.find(x=>x.key===f.field)?.kind;const cmp=kind==='single_select'?(val===f.value?0:String(val).localeCompare(String(f.value))):compare(val!,f.value!);return f.operator==='eq'?cmp===0:f.operator==='neq'?cmp!==0:f.operator==='contains'?String(val).toLocaleLowerCase().includes(String(f.value).toLocaleLowerCase()):f.operator==='gt'?cmp>0:f.operator==='gte'?cmp>=0:f.operator==='lt'?cmp<0:cmp<=0;};
  const rows=entries.filter(e=>(!c.filterStage||e.stage===c.filterStage)&&(c.filters||[]).every(f=>matches(e,f)));
- rows.sort((a,b)=>{const av=c.sort==='newest'?new Date(a.createdAt).toISOString():fieldValue(a,c.sort),bv=c.sort==='newest'?new Date(b.createdAt).toISOString():fieldValue(b,c.sort);const am=av===null||av==='',bm=bv===null||bv==='';if(am!==bm)return am?1:-1;let cmp=am?0:compare(av!,bv!);if(c.sort==='newest')cmp=-cmp;if(c.direction==='desc')cmp=-cmp;return cmp||a.record.name.localeCompare(b.record.name)||a.id.localeCompare(b.id);});return {rows,issues:[]};
+ const sortValue=(entry:BusinessEntry)=>{
+  if(c.sort==='newest')return new Date(entry.createdAt).toISOString();
+  const value=fieldValue(entry,c.sort);
+  if(c.sort!=='canonicalStage'||typeof value!=='string')return value;
+  return fields.find(field=>field.key==='canonicalStage')?.optionLabels?.[value]??value;
+ };
+ rows.sort((a,b)=>{const av=sortValue(a),bv=sortValue(b);const am=av===null||av==='',bm=bv===null||bv==='';if(am!==bm)return am?1:-1;let cmp=am?0:compare(av!,bv!);if(c.sort==='newest')cmp=-cmp;if(c.direction==='desc')cmp=-cmp;return cmp||a.record.name.localeCompare(b.record.name)||a.id.localeCompare(b.id);});return {rows,issues:[]};
 }

@@ -3,7 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { AccessError } from './auth';
 import { getDb } from './db';
 import { followupExecutions, followupRules, memberships, notifications, tasks } from './schema';
-import { STAGES } from '../shared/crm';
+import { validStageKey } from '../shared/pipelines';
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
 export const followupLock = (workspaceId: string) => sql`select pg_advisory_xact_lock(hashtext(${workspaceId}), 73921)`;
 const text = (value: unknown, label: string, max: number) => {
@@ -12,7 +12,7 @@ const text = (value: unknown, label: string, max: number) => {
 };
 export function ruleInput(b: Record<string, unknown>) {
   const name = text(b.name, 'Rule name', 80), title = text(b.title, 'Task title', 160), timeZone = text(b.timeZone, 'Timezone', 80);
-  if (!STAGES.includes(b.stage as typeof STAGES[number])) throw new AccessError('Choose a pipeline stage.', 400);
+  if (!validStageKey(b.stage)) throw new AccessError('Choose a pipeline stage.', 400);
   if (!Number.isInteger(b.offsetDays) || Number(b.offsetDays) < 0 || Number(b.offsetDays) > 365) throw new AccessError('Due offset must be 0–365 whole calendar days.', 400);
   if (typeof b.enabled !== 'boolean') throw new AccessError('Choose enabled or disabled.', 400);
   if (typeof b.assigneeId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(b.assigneeId)) throw new AccessError('Choose a workspace member.', 400);

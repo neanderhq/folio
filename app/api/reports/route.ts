@@ -1,3 +1,4 @@
+import { workspacePipelines } from '../../../server/pipelines';
 import { NextResponse } from 'next/server';
 import { and, eq, isNull } from 'drizzle-orm';
 import { workspaceAccess, AccessError } from '../../../server/auth';
@@ -15,14 +16,15 @@ export async function GET(request: Request) { try {
   try { new Intl.DateTimeFormat('en-US', { timeZone }).format(); } catch { throw new AccessError('Choose a valid time zone.', 400); }
   if (timeZone.length > 100) throw new AccessError('Choose a valid time zone.', 400);
   const db = getDb();
-  const [dealRows, taskRows] = await Promise.all([
+  const [dealRows, taskRows, pipelines] = await Promise.all([
     db.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role))).limit(501),
     db.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), activeTask())).limit(501),
+    workspacePipelines(db, workspaceId),
   ]);
   if (dealRows.length > 500 || taskRows.length > 500) throw new AccessError('Reports require a workspace below the 500-record limit.', 409);
   const visible = await activeRecordIds(workspaceId, role);
   const activeTasks = taskRows.filter(task => visible(task.targetType, task.targetId));
-  const report = currentReport(dealRows, activeTasks, timeZone);
+  const report = currentReport(dealRows, activeTasks, timeZone, undefined, pipelines);
   const metric = url.searchParams.get('metric');
   if (!metric) return NextResponse.json(report);
   const currency = url.searchParams.get('currency');

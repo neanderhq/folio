@@ -1,7 +1,5 @@
-import type { STAGES } from './crm';
-
 export const MAX_STAGE_BATCH = 20;
-export type BatchStage = typeof STAGES[number];
+export type BatchStage = string;
 export type StageBatchRecord = { id: number; version: number; lostReason?: string };
 export type StageBatchResult = {
   id: number;

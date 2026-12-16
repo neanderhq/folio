@@ -6,7 +6,8 @@ import { AccessError, requireCurrentAdmin, sameOrigin, workspaceAccess } from '.
 import { CustomFieldError, customLock, customRecordTable, kindOf, objectType, optionsOf, saveCustomValues } from '../../../server/custom-fields';
 import { activeRecordIds } from '../../../server/record-lifecycle';
 import { readBodyText } from '../../../server/request-body';
-import { STAGES } from '../../../shared/crm';
+import { validStageKey } from '../../../shared/pipelines';
+import { requireWorkspaceStage } from '../../../server/pipelines';
 import { dealFields } from '../../../shared/stage-requirements';
 import { activeDealFields } from '../../../server/stage-requirements';
 import { followupLock } from '../../../server/followups';
@@ -77,15 +78,16 @@ export async function PATCH(request: Request) {
     if (role !== 'Admin') throw new AccessError('Only an Admin can manage field settings.', 403);
     const body = await bodyOf(request);
     if (body.action === 'stageRequirements') {
-      const stage = STAGES.find(stage => stage === body.stage);
+      const stage = body.stage;
       const keys: unknown = body.fieldKeys;
-      if (!stage || !Array.isArray(keys) || keys.length > 32 + Object.keys(dealFields).length ||
+      if (!validStageKey(stage) || !Array.isArray(keys) || keys.length > 32 + Object.keys(dealFields).length ||
         !keys.every(key => typeof key === 'string') || new Set(keys).size !== keys.length) {
         throw new CustomFieldError('Choose a pipeline stage and distinct deal fields.');
       }
       await getDb().transaction(async tx => {
         await tx.execute(followupLock(workspaceId));
         await requireCurrentAdmin(tx, access, 'Only current Admins can manage stage requirements.');
+        await requireWorkspaceStage(tx, workspaceId, stage);
         await tx.execute(customLock(workspaceId));
         const fields = await tx.select({ id: customFields.id }).from(customFields).where(activeDealFields(workspaceId));
         const allowed = new Set([...Object.keys(dealFields), ...fields.map(field => field.id)]);

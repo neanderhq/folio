@@ -5,6 +5,8 @@ import { customFields, customValues, dealStageRequirements } from './schema';
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
 
+import { requireWorkspaceStage } from './pipelines';
+
 export class StageRequirementsError extends Error {
   constructor(stage: string, public fields: string[]) {
     super(`Required for ${stage}: ${fields.join(', ')}.`);
@@ -27,5 +29,5 @@ export async function checkStageRequirements(tx: Tx, workspaceId: string, dealId
       eq(customValues.fieldId, customFields.id), eq(customValues.recordId, dealId)))
     .where(activeDealFields(workspaceId));
   for (const field of fields) if (required.has(field.id) && !hasDealValue(field.value)) missing.push(field.name);
-  if (missing.length) throw new StageRequirementsError(stage, missing);
+  if (missing.length) throw new StageRequirementsError((await requireWorkspaceStage(tx, workspaceId, stage)).name, missing);
 }
