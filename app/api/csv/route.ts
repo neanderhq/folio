@@ -6,6 +6,8 @@ import { customLock } from '../../../server/custom-fields';
 import { planRows } from '../../../server/csv-transfer';
 import { CSV_MAX_BYTES, CSV_MAX_ROWS, parseCsv, serializeCsv, type ImportMode, type ImportType, type RowOutcome } from '../../../shared/csv';
 
+import { visibleToRole } from '../../../server/record-visibility';
+
 export const dynamic = 'force-dynamic';
 class CsvError extends Error { constructor(message: string, public status = 400) { super(message); } }
 function typeOf(value: unknown): ImportType { if (value !== 'companies' && value !== 'people') throw new CsvError('Choose Companies or People.'); return value; }
@@ -24,12 +26,12 @@ async function boundedForm(request: Request) {
   return new Request(request.url, { method: 'POST', headers: { 'content-type': request.headers.get('content-type')! }, body: Buffer.concat(parts) }).formData();
 }
 export async function GET(request: Request) { try {
-  const { workspaceId } = await workspaceAccess(request);
+  const { workspaceId, role } = await workspaceAccess(request);
   const type = typeOf(new URL(request.url).searchParams.get('type'));
   const db = getDb();
   const rows = type === 'companies'
-    ? await db.select({ domain: companies.domain, name: companies.name, description: companies.description }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).orderBy(companies.id).limit(CSV_MAX_ROWS + 1)
-    : await db.select({ email: people.email, name: people.name, companyDomain: companies.domain }).from(people).innerJoin(companies, and(eq(people.companyId, companies.id), eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).orderBy(people.id).limit(CSV_MAX_ROWS + 1);
+    ? await db.select({ domain: companies.domain, name: companies.name, description: companies.description }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt), visibleToRole(companies, role))).orderBy(companies.id).limit(CSV_MAX_ROWS + 1)
+    : await db.select({ email: people.email, name: people.name, companyDomain: role === 'Viewer' ? sql<string | null>`case when not ${companies.intakeRestricted} then ${companies.domain} end` : companies.domain }).from(people).innerJoin(companies, and(eq(people.companyId, companies.id), eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt), visibleToRole(people, role))).orderBy(people.id).limit(CSV_MAX_ROWS + 1);
   if (rows.length > CSV_MAX_ROWS) throw new CsvError(`Export exceeds ${CSV_MAX_ROWS} records.`, 409);
   const headers = type === 'companies' ? ['domain', 'name', 'description'] : ['email', 'name', 'companyDomain'];
   const csv = serializeCsv([headers, ...rows.map(row => headers.map(field => (row as Record<string, string | null>)[field]))]);
@@ -42,7 +44,7 @@ export async function POST(request: Request) { try {
   const form = await boundedForm(request);
   const action = form.get('action');
   if (action !== 'preview' && action !== 'import') throw new CsvError('Choose Preview or Import.');
-  const { workspaceId, user } = await workspaceAccess(request, action === 'import');
+  const { workspaceId, user, role } = await workspaceAccess(request, action === 'import');
   const type = typeOf(form.get('type'));
   const mode = form.get('mode');
   if (mode !== 'create-only' && mode !== 'update-only' && mode !== 'upsert') throw new CsvError('Choose a valid import mode.');
@@ -60,8 +62,8 @@ export async function POST(request: Request) { try {
   const db = getDb();
   const plan = async (reader: typeof db) => {
     const [companyRows, personRows] = await Promise.all([
-      reader.select({ id: companies.id, name: companies.name, domain: companies.domain, description: companies.description }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(501),
-      reader.select({ id: people.id, name: people.name, email: people.email, companyId: people.companyId }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(501),
+      reader.select({ id: companies.id, name: companies.name, domain: companies.domain, description: companies.description }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt), visibleToRole(companies, role))).limit(501),
+      reader.select({ id: people.id, name: people.name, email: people.email, companyId: people.companyId }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt), visibleToRole(people, role))).limit(501),
     ]);
     if (companyRows.length > 500 || personRows.length > 500) throw new CsvError('This workspace exceeds the 500-record collection limit.', 409);
     try { return planRows(type, mode as ImportMode, parsed.headers, parsed.rows, mapping, companyRows, personRows); }

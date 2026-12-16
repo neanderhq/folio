@@ -24,13 +24,13 @@ async function bodyOf(request: Request) {
 }
 export async function GET(request: Request) {
   try {
-    const { workspaceId } = await workspaceAccess(request);
+    const { workspaceId, role } = await workspaceAccess(request);
     const db = getDb();
     const [fields, values] = await Promise.all([
       db.select().from(customFields).where(eq(customFields.workspaceId, workspaceId)).orderBy(customFields.createdAt, customFields.id),
       db.select({ fieldId: customValues.fieldId, recordId: customValues.recordId, value: customValues.value }).from(customValues).innerJoin(customFields, and(eq(customFields.id, customValues.fieldId), eq(customFields.workspaceId, workspaceId))).where(eq(customValues.workspaceId, workspaceId)),
     ]);
-    const visible = await activeRecordIds(workspaceId);
+    const visible = await activeRecordIds(workspaceId, role);
     const typeByField = new Map(fields.map(field => [field.id, field.objectType]));
     return NextResponse.json({ fields, values: values.filter(value => visible(typeByField.get(value.fieldId) || '', value.recordId)) });
   } catch (error) { return fail(error); }

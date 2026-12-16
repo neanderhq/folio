@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import { Client } from 'pg';
 import { GET as crmGet, POST as crmPost, PATCH as crmPatch, DELETE as crmDelete } from '../app/api/crm/route';
 import { GET as authGet, POST as authPost } from './support/auth-fixture';
+import { GET as productivityGet } from '../app/api/productivity/route';
+import { GET as reportsGet } from '../app/api/reports/route';
+import { GET as csvGet } from '../app/api/csv/route';
+import { randomUUID } from 'node:crypto';
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
 const client = new Client({ connectionString: process.env.DATABASE_URL });
 const origin = process.env.FOLIO_APP_URL || 'http://localhost';
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
-async function call(handler: (request: Request) => Promise<Response>, method: Method, body?: object, cookie = '', workspaceId = '') {
+async function call(handler: (request: Request) => Promise<Response>, method: Method, body?: object, cookie = '', workspaceId = '', query = '') {
   const headers: Record<string,string> = { ...(body ? { origin, 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}), ...(workspaceId ? { 'x-workspace-id': workspaceId } : {}) };
-  const response = await handler(new Request(`${origin}/api/${handler === authGet || handler === authPost ? 'auth' : 'crm'}`, { method, headers, body: body ? JSON.stringify(body) : undefined }));
+  const response = await handler(new Request(`${origin}/api/${handler === authGet || handler === authPost ? 'auth' : 'crm'}${query}`, { method, headers, body: body ? JSON.stringify(body) : undefined }));
   return { response, data: await response.json() as Record<string,any> };
 }
 async function main() {
@@ -77,6 +81,125 @@ try {
   assert.equal((await call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId)).data.people.length, 1);
   const noOrigin = await crmPost(new Request(`${origin}/api/crm`, { method: 'POST', headers: { cookie: owner.cookie, 'x-workspace-id': owner.workspaceId }, body: JSON.stringify({ type: 'company', name: 'No origin' }) }));
   assert.equal(noOrigin.status, 403);
+
+  const intakeDetails = { type: 'intake', preparedBy: users[0], requestId: randomUUID(), name: 'Fictional clinic intake', assigneeId: users[1], dueDate: '2000-03-05' };
+  const newRecords = { companyName: 'Fictional clinic', domain: 'fictional-clinic.example.test', personName: 'Fictional lead', email: 'lead@example.test' };
+  const intake = { ...intakeDetails, ...newRecords };
+  type IntakePayload = typeof intakeDetails & (typeof newRecords | { companyId: number; personId: number });
+  const submit = (body: IntakePayload = intake) =>
+    call(crmPost, 'POST', body, owner.cookie, owner.workspaceId);
+  const read = (id: number) => call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId, `?intake=${id}`);
+  assert.equal((await submit({ ...intake, preparedBy: users[1] })).response.status, 403);
+  const [first, retry] = await Promise.all([submit(), submit()]);
+  assert.deepEqual([first.response.status, retry.response.status].sort(), [200, 201]);
+  assert.deepEqual(first.data, retry.data);
+  assert.equal((await submit({ ...intake, name: 'Changed replay' })).response.status, 409);
+  assert.equal((await submit({ ...intake, requestId: randomUUID(), companyName: 'Rolled back', domain: 'rollback.example.test' })).response.status, 409);
+  const reopened = await call(crmGet, 'GET', undefined, viewer.cookie, owner.workspaceId);
+  const linked = reopened.data.deals.find((item: any) => item.id === first.data.dealId);
+  assert.equal(linked.companyId, first.data.companyId);
+  assert.equal(linked.personId, first.data.personId);
+  assert.equal(reopened.data.companies.some((item: any) => item.name === 'Rolled back'), false);
+  const queue = reopened.data.tasks.filter((item: any) => item.targetId === linked.id);
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].assigneeId, users[1]);
+  assert.equal(queue[0].dueDate, intake.dueDate);
+  const inbox = () => call(productivityGet, 'GET', undefined, viewer.cookie, owner.workspaceId);
+  assert.ok((await inbox()).data.notifications.some((item: any) => item.taskId === first.data.taskId));
+  const existing = { ...intakeDetails, companyId: linked.companyId, personId: linked.personId };
+  const takeover = await submit({ ...existing, requestId: randomUUID(), name: 'Takeover lead' });
+  const completed = await submit({ ...existing, requestId: randomUUID(), name: 'Completed lead' });
+  assert.equal(takeover.response.status, 201);
+  assert.equal(completed.response.status, 201);
+  const reused = await submit({ ...intakeDetails, requestId: randomUUID(), companyId: company.data.id, personId: memberWrite.data.id, name: 'Reused records intake' });
+  assert.equal(reused.response.status, 201);
+  const ordinaryTask = await call(crmPost, 'POST', {
+    type: 'task', targetType: 'deal', targetId: deal.data.id, title: 'Ordinary overdue task', dueDate: intake.dueDate,
+  }, owner.cookie, owner.workspaceId);
+  assert.equal(ordinaryTask.response.status, 201);
+  assert.equal((await call(authPost, 'POST', { action: 'setMember', email: emails[1], role: 'Viewer' }, owner.cookie, owner.workspaceId)).response.status, 200);
+  const viewerRead = (handler: (request: Request) => Promise<Response>, query = '') =>
+    call(handler, 'GET', undefined, viewer.cookie, owner.workspaceId, query);
+  const viewerRecords = await viewerRead(crmGet);
+  assert.equal(viewerRecords.response.status, 200);
+  assert.deepEqual(viewerRecords.data.companies.map((item: any) => item.id), [company.data.id]);
+  assert.deepEqual(viewerRecords.data.people.map((item: any) => item.id), [memberWrite.data.id]);
+  assert.deepEqual(viewerRecords.data.deals.map((item: any) => item.id), [deal.data.id]);
+  assert.deepEqual(viewerRecords.data.tasks.map((item: any) => item.id), [ordinaryTask.data.id]);
+  assert.ok(!(await inbox()).data.notifications.some((item: any) => item.taskId === first.data.taskId));
+  const pipeline = await viewerRead(reportsGet, '?metric=open&currency=USD');
+  assert.equal(pipeline.response.status, 200);
+  assert.deepEqual(pipeline.data.deals.map((item: any) => item.id), [deal.data.id]);
+  const report = await viewerRead(reportsGet);
+  assert.equal(report.response.status, 200);
+  assert.equal(report.data.currencies[0].open.count, 1);
+  assert.equal(report.data.overdue.count, 1);
+  assert.deepEqual(report.data.overdue.taskIds, [ordinaryTask.data.id]);
+  for (const [type, allowed, restricted] of [
+    ['companies', 'Isolated company', intake.companyName],
+    ['people', 'Member contact', intake.personName],
+  ]) {
+    const exported = await csvGet(new Request(`${origin}/api/csv?type=${type}`, {
+      headers: { cookie: viewer.cookie, 'x-workspace-id': owner.workspaceId },
+    }));
+    assert.equal(exported.status, 200);
+    const csv = await exported.text();
+    assert.ok(csv.includes(allowed));
+    assert.ok(!csv.includes(restricted));
+  }
+  assert.equal((await call(authPost, 'POST', { action: 'setMember', email: emails[1], role: 'Member' }, owner.cookie, owner.workspaceId)).response.status, 200);
+  const complete = (id: number, version: number, done: boolean) => call(crmPatch, 'PATCH', { type: 'task', id, version, done }, viewer.cookie, owner.workspaceId);
+  const done = await complete(completed.data.taskId, 1, true);
+  assert.equal(done.response.status, 200);
+  const manual = await call(crmPost, 'POST', { type: 'task', targetType: 'deal', targetId: linked.id, title: 'Lead intake follow-up' }, owner.cookie, owner.workspaceId);
+  assert.equal(manual.response.status, 201);
+  for (const [id, outcome] of [[linked.id, 'Booked'], [takeover.data.dealId, 'Taken over'], [completed.data.dealId, 'Booked']] as const) {
+    const patch = { type: 'intake', id, outcome, reason: 'Fictional handoff confirmed' };
+    const handoff = await call(crmPatch, 'PATCH', patch, viewer.cookie, owner.workspaceId);
+    assert.equal(handoff.response.status, 200);
+    assert.equal(handoff.data.outcome, outcome);
+    assert.equal(handoff.data.resolvedBy, users[1]);
+    assert.equal(Boolean(handoff.data.cancelledAt), id !== completed.data.dealId);
+    assert.deepEqual((await read(id)).data, handoff.data);
+    assert.deepEqual((await call(crmPatch, 'PATCH', patch, viewer.cookie, owner.workspaceId)).data, handoff.data);
+  }
+  assert.equal((await submit()).data.outcome, 'Booked');
+  assert.equal((await complete(completed.data.taskId, done.data.version, false)).response.status, 409);
+  const after = (await call(crmGet, 'GET', undefined, viewer.cookie, owner.workspaceId)).data.tasks;
+  assert.deepEqual(after.find((item: any) => item.id === manual.data.id), manual.data);
+  assert.deepEqual(after.find((item: any) => item.id === completed.data.taskId), done.data);
+  assert.ok(!after.some((item: any) => [first.data.taskId, takeover.data.taskId].includes(item.id)));
+  assert.ok(!(await inbox()).data.notifications.some((item: any) => item.taskId === first.data.taskId));
+  const archive = (id: number, version: number) => call(crmDelete, 'DELETE', { type: 'task', id, version }, viewer.cookie, owner.workspaceId);
+  assert.equal((await archive(reused.data.taskId, 1)).response.status, 409);
+  const archivePayload = { workspaceId: owner.workspaceId, dealId: deal.data.id };
+  await client.query(`INSERT INTO tasks (workspace_id,target_type,target_id,title,done)
+    SELECT $1,'deal',$2,'Fictional capacity task ' || number,true FROM generate_series(1,500-(
+      SELECT count(*)::integer FROM tasks WHERE workspace_id=$1 AND cancelled_at IS NULL AND archived_at IS NULL)) AS number`,
+    [archivePayload.workspaceId, archivePayload.dealId]);
+  const replacement = { type: 'task', targetType: 'deal', targetId: deal.data.id, title: 'New task after archiving completed intake' };
+  assert.equal((await call(crmPost, 'POST', replacement, owner.cookie, owner.workspaceId)).response.status, 409);
+  assert.equal((await archive(completed.data.taskId, done.data.version - 1)).response.status, 409);
+  assert.equal((await archive(completed.data.taskId, done.data.version)).response.status, 200);
+  const archived = (await read(completed.data.dealId)).data;
+  assert.equal(archived.taskId, completed.data.taskId);
+  assert.equal(archived.outcome, 'Booked');
+  assert.equal(archived.reason, 'Fictional handoff confirmed');
+  assert.ok(archived.archivedAt);
+  assert.equal(archived.cancelledAt, null);
+  assert.equal((await call(crmPost, 'POST', replacement, owner.cookie, owner.workspaceId)).response.status, 201);
+  assert.equal((await archive(completed.data.taskId, done.data.version)).response.status, 200);
+  assert.ok(!(await call(crmGet, 'GET', undefined, viewer.cookie, owner.workspaceId)).data.tasks
+    .some((item: any) => item.id === completed.data.taskId));
+  const reassign = { type: 'task', id: completed.data.taskId, version: done.data.version, assigneeId: users[0] };
+  assert.equal((await call(crmPatch, 'PATCH', reassign, viewer.cookie, viewer.workspaceId)).response.status, 404);
+  assert.equal((await call(crmGet, 'GET', undefined, viewer.cookie, viewer.workspaceId, `?intake=${linked.id}`)).response.status, 404);
+  assert.equal((await call(crmPost, 'POST', { ...existing, preparedBy: users[1] }, viewer.cookie, viewer.workspaceId)).response.status, 404);
+  assert.equal((await call(authPost, 'POST', { action: 'setMember', email: emails[1], role: 'Viewer' }, owner.cookie, owner.workspaceId)).response.status, 200);
+  assert.equal((await call(crmPost, 'POST', intake, viewer.cookie, owner.workspaceId)).response.status, 403);
+  assert.equal((await call(crmPatch, 'PATCH', reassign, viewer.cookie, owner.workspaceId)).response.status, 403);
+  assert.equal((await call(crmGet, 'GET', undefined, viewer.cookie, owner.workspaceId, `?intake=${linked.id}`)).response.status, 403);
+  assert.equal((await submit({ ...existing, requestId: randomUUID() })).response.status, 409);
   console.log('Anonymous denial, sign-in, workspace isolation, Admin/Member/Viewer roles, and link isolation passed.');
 } finally {
   if (workspaces.length) {

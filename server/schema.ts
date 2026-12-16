@@ -10,18 +10,21 @@ export const loginAttempts = pgTable('crm_login_attempts', { email: varchar('ema
 
 export const companies = pgTable('companies', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
+  intakeRestricted: boolean('intake_restricted').notNull().default(false),
   id: serial('id').primaryKey(), name: varchar('name', { length: 120 }).notNull(),
   domain: varchar('domain', { length: 253 }),
   description: text('description'), version: integer('version').notNull().default(1), deletedAt: timestamp('deleted_at', { withTimezone: true }), mergedIntoId: integer('merged_into_id'), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('companies_name_idx').on(t.name)]);
 export const people = pgTable('people', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
+  intakeRestricted: boolean('intake_restricted').notNull().default(false),
   id: serial('id').primaryKey(), name: varchar('name', { length: 120 }).notNull(),
   email: varchar('email', { length: 254 }), companyId: integer('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }), version: integer('version').notNull().default(1),
   deletedAt: timestamp('deleted_at', { withTimezone: true }), mergedIntoId: integer('merged_into_id'), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('people_company_idx').on(t.companyId), index('people_name_idx').on(t.name)]);
 export const deals = pgTable('deals', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
+  intakeRestricted: boolean('intake_restricted').notNull().default(false),
   id: serial('id').primaryKey(), name: varchar('name', { length: 120 }).notNull(),
   companyId: integer('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   personId: integer('person_id').notNull().references(() => people.id, { onDelete: 'restrict' }),
@@ -73,9 +76,24 @@ export const tasks = pgTable('tasks', {
   id: serial('id').primaryKey(), targetType: varchar('target_type', { length: 20 }).notNull(),
   targetId: integer('target_id').notNull(), title: varchar('title', { length: 160 }).notNull(),
   dueDate: date('due_date'), done: boolean('done').notNull().default(false),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  archivedAt: timestamp('archived_at', { withTimezone: true }), archivedBy: uuid('archived_by').references(() => users.id),
   assigneeId: uuid('assignee_id').references(() => users.id), version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('tasks_target_idx').on(t.targetType, t.targetId), index('tasks_due_idx').on(t.done, t.dueDate), index('tasks_assignee_idx').on(t.workspaceId, t.assigneeId, t.done)]);
+
+export const leadIntakes = pgTable('crm_lead_intakes', {
+  workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id),
+  submittedBy: uuid('submitted_by').notNull().references(() => users.id),
+  requestId: uuid('request_id').notNull(),
+  fingerprint: varchar('fingerprint', { length: 64 }).notNull(),
+  dealId: integer('deal_id').notNull().unique().references(() => deals.id, { onDelete: 'cascade' }),
+  taskId: integer('task_id').unique().references(() => tasks.id, { onDelete: 'set null' }),
+  outcome: varchar('outcome', { length: 12 }).$type<'Booked' | 'Taken over'>(),
+  reason: varchar('reason', { length: 500 }),
+  resolvedBy: uuid('resolved_by').references(() => users.id),
+  resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+}, t => [primaryKey({ columns: [t.workspaceId, t.submittedBy, t.requestId] })]);
 
 export const notifications = pgTable('crm_notifications', {
   id: serial('id').primaryKey(),

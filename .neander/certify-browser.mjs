@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+
+/** Run with a disposable signed-in browser and existing fictional CRM records. */
+export async function checkIntakeRecovery({ page, origin, company, person, user, readCrm }) {
+  const navigation = page.getByRole('navigation', { name: 'Workspace', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Lead intake', exact: true });
+  const dealName = 'Fictional intake after a lost response';
+  const dueDate = '2027-03-05';
+  const openIntake = async () => {
+    await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+    await page.getByRole('button', { name: 'Lead intake', exact: true }).click();
+  };
+  if (company.domain) {
+    const correctionName = 'Fictional intake with corrected organization';
+    await openIntake();
+    await dialog.getByLabel('Company name', { exact: true }).fill('Duplicate fictional company');
+    await dialog.getByLabel('Company domain · optional', { exact: true }).fill(company.domain);
+    await dialog.getByLabel('Contact name', { exact: true }).fill('Preserved fictional contact');
+    await dialog.getByLabel('Deal name', { exact: true }).fill(correctionName);
+    await dialog.getByLabel('Follow-up owner', { exact: true }).selectOption(user);
+    await dialog.getByLabel('Due date', { exact: true }).fill(dueDate);
+    await dialog.getByRole('button', { name: 'Create intake', exact: true }).click();
+    await dialog.getByRole('alert').filter({ hasText: 'Choose the existing company with this domain.' }).waitFor();
+    assert.equal(await dialog.getByLabel('Deal name', { exact: true }).inputValue(), correctionName);
+    assert.equal(await dialog.getByLabel('Contact name', { exact: true }).inputValue(), 'Preserved fictional contact');
+    assert.equal(await dialog.getByLabel('Follow-up owner', { exact: true }).inputValue(), user);
+    assert.equal(await dialog.getByLabel('Due date', { exact: true }).inputValue(), dueDate);
+    await dialog.getByLabel('Company', { exact: true }).selectOption(String(company.id));
+    await dialog.getByRole('button', { name: 'Create intake', exact: true }).click();
+    const details = page.getByRole('dialog', { name: 'Record details', exact: true });
+    await details.getByRole('heading', { name: correctionName, exact: true }).waitFor();
+    const crm = await readCrm();
+    const created = crm.deals.filter(deal => deal.name === correctionName);
+    assert.equal(created.length, 1);
+    assert.equal(crm.tasks.filter(task => task.targetType === 'deal' && task.targetId === created[0].id).length, 1);
+    await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  }
+  await openIntake();
+  await dialog.getByLabel('Company', { exact: true }).selectOption(String(company.id));
+  await dialog.getByLabel('Contact', { exact: true }).selectOption(String(person.id));
+  await dialog.getByLabel('Deal name', { exact: true }).fill(dealName);
+  await dialog.getByLabel('Follow-up owner', { exact: true }).selectOption(user);
+  await dialog.getByLabel('Due date', { exact: true }).fill(dueDate);
+
+  const crmUrl = new URL('/api/crm', origin).href;
+  let committed;
+  const dropResponse = async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const response = await route.fetch();
+    if (response.status() === 201) committed = await response.json();
+    await route.abort();
+  };
+  await page.route(crmUrl, dropResponse);
+  try {
+    await dialog.getByRole('button', { name: 'Create intake', exact: true }).click();
+    await dialog.getByRole('alert').waitFor();
+    assert.ok(committed?.dealId, 'Intake committed before the response was lost');
+  } finally {
+    await page.unroute(crmUrl, dropResponse);
+  }
+
+  await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  await openIntake();
+  const retry = dialog.getByRole('button', { name: 'Retry intake', exact: true });
+  await retry.waitFor();
+  await page.reload();
+  await openIntake();
+  await dialog.getByText(dealName, { exact: true }).waitFor();
+  const replay = page.waitForResponse(response => response.url() === crmUrl && response.request().method() === 'POST');
+  await retry.click();
+  const response = await replay;
+  assert.equal(response.status(), 200, 'Reload retry replays the original intake');
+  assert.equal((await response.json()).dealId, committed.dealId);
+  const details = page.getByRole('dialog', { name: 'Record details', exact: true });
+  await details.getByRole('heading', { name: dealName, exact: true }).waitFor();
+  await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
+
+  await page.reload();
+  await navigation.getByRole('button', { name: 'Tasks', exact: true }).click();
+  const myTasks = page.locator('.panel').filter({ has: page.getByRole('heading', { name: 'My tasks · All', exact: true }) });
+  await myTasks.getByRole('button')
+    .filter({ has: page.getByText('Lead intake follow-up', { exact: true }) })
+    .filter({ has: page.getByText(dealName, { exact: true }) })
+    .waitFor();
+  const records = await readCrm();
+  const matchedDeals = records.deals.filter(deal => deal.name === dealName);
+  assert.deepEqual(matchedDeals.map(deal => deal.id), [committed.dealId], 'One persisted intake deal');
+  const reminders = records.tasks.filter(task => task.targetType === 'deal' && task.targetId === committed.dealId);
+  assert.equal(reminders.length, 1, 'One persisted intake reminder');
+  assert.equal(reminders[0].assigneeId, user, 'Reminder belongs to the assignee');
+  assert.equal(reminders[0].dueDate, dueDate);
+  const recordUrl = new URL(page.url());
+  recordUrl.searchParams.set('recordType', 'deal');
+  recordUrl.searchParams.set('recordId', String(committed.dealId));
+  await page.goto(recordUrl.href);
+  await details.getByRole('heading', { name: 'Lead handoff', exact: true }).waitFor();
+  await details.getByLabel('Handoff outcome', { exact: true }).selectOption('Booked');
+  await details.getByLabel('Handoff reason', { exact: true }).fill('Fictional booking confirmed');
+  await details.getByRole('button', { name: 'Record handoff', exact: true }).click();
+  await details.getByText('Intake reminder cancelled.', { exact: true }).waitFor();
+  await page.reload();
+  await details.getByText('Intake reminder cancelled.', { exact: true }).waitFor();
+  assert.ok(!(await readCrm()).tasks.some(task => task.id === reminders[0].id), 'Booked stops the original reminder after reload');
+  await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  await openIntake();
+  await dialog.getByRole('button', { name: 'Create intake', exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
+  console.log('Intake recovery passed: committed response dropped, dialog reopened, original submission replayed after reload, one reminder in My tasks, retry cleared after confirmation.');
+}
+
+export async function checkIntakeDraftSignOut({ page, origin, company, person, user, simulateLoadingFailure = false }) {
+  const navigation = page.getByRole('navigation', { name: 'Workspace', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Lead intake', exact: true });
+  await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+  await page.getByRole('button', { name: 'Lead intake', exact: true }).click();
+  await dialog.getByLabel('Company', { exact: true }).selectOption(String(company.id));
+  await dialog.getByLabel('Contact', { exact: true }).selectOption(String(person.id));
+  await dialog.getByLabel('Deal name', { exact: true }).fill('Fictional pending intake draft');
+  await dialog.getByLabel('Follow-up owner', { exact: true }).selectOption(user);
+  await dialog.getByLabel('Due date', { exact: true }).fill('2027-03-05');
+
+  const crmUrl = new URL('/api/crm', origin).href;
+  const interrupt = route => route.request().method() === 'POST' ? route.abort() : route.fallback();
+  await page.route(crmUrl, interrupt);
+  try {
+    await dialog.getByRole('button', { name: 'Create intake', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Retry intake', exact: true }).waitFor();
+  } finally {
+    await page.unroute(crmUrl, interrupt);
+  }
+  await page.reload();
+  await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+  await page.getByRole('button', { name: 'Lead intake', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Retry intake', exact: true }).waitFor();
+  const otherTab = await page.context().newPage();
+  try {
+    if (simulateLoadingFailure) {
+      await otherTab.route(crmUrl, route => route.request().method() === 'GET'
+        ? route.fulfill({ status: 503, json: { error: 'Fictional workspace loading failure.' } })
+        : route.fallback());
+    }
+    await otherTab.goto(new URL('/', origin).href);
+    if (simulateLoadingFailure) {
+      await otherTab.getByRole('alert').filter({ hasText: 'Fictional workspace loading failure.' }).waitFor();
+    }
+    await otherTab.getByRole('button', { name: /, workspace settings$/ }).click();
+    await otherTab.getByRole('dialog', { name: 'Workspace settings' }).getByRole('button', { name: 'Sign out', exact: true }).click();
+    await otherTab.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+    await dialog.waitFor({ state: 'hidden' });
+    const draftKeys = await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('folio.intake.')));
+    assert.deepEqual(draftKeys, [], 'Signing out in another tab clears the pending draft');
+  } finally {
+    await otherTab.close();
+  }
+}
+
+export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm }) {
+  const runtime = '/certification-browser/probe.mjs';
+  const { verifyBrowser } = await import(runtime);
+  await verifyBrowser({ origin, cookie, scenario: 'folio-intake-booking-recovery' }, async (page, check) => {
+    const start = new URL('/', origin);
+    start.searchParams.set('workspace', workspaceId);
+    await page.goto(start.href);
+    await page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }).waitFor();
+    await checkIntakeRecovery({ page, origin, company, person, user, readCrm });
+    check('intake-correction-replay-and-booking', true);
+    await checkIntakeDraftSignOut({ page, origin, company, person, user });
+    check('intake-draft-cleared-at-sign-out', true);
+  });
+}
