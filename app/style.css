@@ -464,3 +464,10 @@ dialog.at-block-modal{margin:auto}
 /* Account actions retain the entry layout and keep the return target reachable. */
 .account-action .textlink{display:flex;align-items:center;justify-content:center;min-height:44px}
 @media(max-width:760px){.company-entry :is(button,input:not([type=checkbox])){min-height:44px}}
+
+.pipeline-toolbar { align-items: flex-end; gap: 12px; }
+.pipeline-stage-actions > span { color: var(--foreground); }
+@media (max-width: 760px) {
+  .pipeline-toolbar > button,
+  .pipeline-stage-actions > button:not(.primary) { min-height: 44px; }
+}

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
+import AxeBuilder from '@axe-core/playwright';
 import { fixtureToken } from './support/auth-fixture';
 import type { Pipeline } from '../shared/pipelines';
 
@@ -38,8 +39,8 @@ async function main() {
       await dialog.getByLabel('Stage 1 name').fill(initial);
       await dialog.getByRole('button', { name: 'Add open stage' }).click();
       await dialog.getByLabel('Stage 4 name').fill(milestone);
-      await dialog.getByRole('button', { name: 'Move stage 4 up' }).click();
-      await dialog.getByRole('button', { name: 'Move stage 3 up' }).click();
+      await dialog.getByRole('button', { name: 'Move up stage 4' }).click();
+      await dialog.getByRole('button', { name: 'Move up stage 3' }).click();
       await dialog.getByRole('button', { name: 'Save pipeline', exact: true }).click();
       await dialog.getByRole('status').filter({ hasText: 'Pipeline saved.' }).waitFor();
       await dialog.getByRole('button', { name: 'Close dialog', exact: true }).click();
@@ -89,6 +90,18 @@ async function main() {
     await request('/api/pipelines', 'POST', { ...service, stages: service.stages.map(stage => stage.id === milestone.id
       ? { ...stage, name: 'Work checked' } : stage) }, workspace.id);
     assert.equal((await history()).events.at(-1).toLabel, 'Home service · Work reviewed');
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 900 });
+      const trigger = page.getByRole('button', { name: 'Manage pipelines' });
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      await page.getByRole('dialog', { name: 'Manage pipelines' }).waitFor();
+      const axe = await new AxeBuilder({ page }).include('dialog[open]').withTags(['wcag2a', 'wcag2aa', 'wcag21a']).analyze();
+      assert.deepEqual(axe.violations.map(item => item.id), [], 'Pipeline settings accessibility at ' + width);
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog', { name: 'Manage pipelines' }).waitFor({ state: 'hidden' });
+      assert.equal(await trigger.evaluate(element => document.activeElement === element), true);
+    }
     console.log('Named pipelines: Admin configuration, ordering, scoped movement, one follow-up, reload, stage retirement guard and historical label passed.');
   } finally {
     await browser.close();

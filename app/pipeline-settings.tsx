@@ -15,8 +15,8 @@ const draftFor = (pipeline: Pipeline): Draft => ({
   id: pipeline.id, version: pipeline.version, name: pipeline.name, stages: pipeline.stages,
 });
 
-export default function PipelineSettings({ workspaceId, pipelines, onClose, onSaved }: {
-  workspaceId: string; pipelines: Pipeline[]; onClose: () => void; onSaved: () => Promise<void>;
+export default function PipelineSettings({ open, workspaceId, pipelines, onClose, onSaved }: {
+  open: boolean; workspaceId: string; pipelines: Pipeline[]; onClose: () => void; onSaved: () => Promise<void>;
 }) {
   const [draft, setDraft] = useState<Draft>(() => draftFor(pipelines[0]));
   const [busy, setBusy] = useState(false);
@@ -50,7 +50,14 @@ export default function PipelineSettings({ workspaceId, pipelines, onClose, onSa
       setBusy(false);
     }
   }
-  return <Dialog open onClose={onClose} title="Manage pipelines" wide>
+  function close() {
+    if (busy) return;
+    setDraft(draftFor(pipelines.find(pipeline => pipeline.id === draft.id) ?? pipelines[0]));
+    setError('');
+    setMessage('');
+    onClose();
+  }
+  return <Dialog open={open} onClose={close} title="Manage pipelines" wide>
     <form className="record-editor" onSubmit={event => void save(event)}>
       <label className="field">Pipeline to edit
         <select disabled={busy} value={draft.id ?? ''} onChange={event => {
@@ -73,11 +80,11 @@ export default function PipelineSettings({ workspaceId, pipelines, onClose, onSa
             <AppInput required maxLength={60} value={stage.name} onChange={event =>
               setDraft({ ...draft, stages: draft.stages.map((item, i) => i === index ? { ...item, name: event.target.value } : item) })} />
           </label>
-          <div className="view-actions">
-            <span className="muted">{({ open: 'Open', won: 'Won', lost: 'Lost' })[stage.outcome]}</span>
-            <AppButton type="button" aria-label={`Move stage ${index + 1} up`}
+          <div className="view-actions pipeline-stage-actions">
+            <span>{({ open: 'Open', won: 'Won', lost: 'Lost' })[stage.outcome]}</span>
+            <AppButton type="button" aria-label={`Move up stage ${index + 1}`}
               disabled={index === 0 || (index === 1 && stage.outcome !== 'open')} onClick={() => move(index, -1)}>Move up</AppButton>
-            <AppButton type="button" aria-label={`Move stage ${index + 1} down`}
+            <AppButton type="button" aria-label={`Move down stage ${index + 1}`}
               disabled={index === draft.stages.length - 1 || (index === 0 && draft.stages[1]?.outcome !== 'open')} onClick={() => move(index, 1)}>Move down</AppButton>
             {stage.outcome === 'open' && !original.has(stage.id ?? '') && <AppButton type="button"
               aria-label={`Remove stage ${index + 1}`} disabled={draft.stages.length <= 3}
