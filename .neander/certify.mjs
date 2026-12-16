@@ -350,6 +350,69 @@ try {
     await crm(404, 'PATCH', { type: 'task', id: intake.taskId, version: 1, assigneeId: profile.user.id });
     workspaceId = workspace.id;
   }
+
+  const batchPath = '/api/crm?view=stage-batch';
+  const batch = async body => (await request(batchPath, 200, 'PATCH', body)).json();
+  const latest = async () => (await (await request(batchPath, 200)).json()).receipt;
+  const person = await (await request('/api/crm', 201, 'POST', {
+    type: 'person', name: 'Fictional certification contact', companyId: company.id,
+  })).json();
+  const newDeal = async (name, customValues) => {
+    const { id, version } = await (await request('/api/crm', 201, 'POST', {
+      type: 'deal', name, companyId: company.id, personId: person.id,
+      stage: 'Lead', owner: 'Fictional owner', valueCents: 0, customValues,
+    })).json();
+    return { id, version };
+  };
+  const firstBatchDeal = await newDeal('Certification batch first');
+  const alsoMoved = await newDeal('Certification batch second');
+  const stale = await newDeal('Certification batch stale');
+  const invalid = await newDeal('Certification batch invalid');
+  const unrelated = await newDeal('Certification unrelated');
+  const title = 'Fictional batch follow-up';
+  await request('/api/followups', 200, 'POST', {
+    name: title, stage: 'Lost', title, assigneeId: profile.user.id, offsetDays: 1, timeZone: 'UTC', enabled: true,
+  });
+  const selected = [firstBatchDeal, alsoMoved, stale, invalid];
+  const records = selected.map((row, i) => ({ ...row, lostReason: i === 3 ? '' : 'Fictional project ended' }));
+  const batchHistory = async row => (await (await request('/api/deals/history?dealId=' + row.id, 200)).json()).events;
+  const beforeBatch = await crm(200);
+  const histories = await Promise.all([...selected, unrelated].map(batchHistory));
+  const preview = await batch({ mode: 'preview', stage: 'Lost', records });
+  assert.deepEqual(preview.results.map(row => row.status), ['ready', 'ready', 'ready', 'blocked']);
+  assert.match(preview.results[3].message, /Lost reason/);
+  assert.deepEqual(await crm(200), beforeBatch);
+  assert.deepEqual(await Promise.all([...selected, unrelated].map(batchHistory)), histories);
+  assert.equal(await latest(), null);
+  await request('/api/crm', 200, 'PATCH', { type: 'deal', ...stale, owner: 'Changed after preview' });
+
+  const confirmation = {
+    mode: 'confirm', stage: 'Lost', batchId: randomUUID(),
+    records: records.map((row, index) => ({ ...row, approved: preview.results[index].status === 'ready' })),
+  };
+  const batchReceipt = await batch(confirmation);
+  assert.deepEqual(batchReceipt.results.map(row => row.status), ['moved', 'moved', 'blocked', 'blocked']);
+  assert.match(batchReceipt.results[2].message, /changed since/);
+  assert.match(batchReceipt.results[3].message, /Lost reason/);
+  assert.deepEqual(await batch(confirmation), batchReceipt);
+  assert.deepEqual(await latest(), batchReceipt);
+  const afterBatch = await crm(200);
+  for (const [i, row] of [firstBatchDeal, alsoMoved].entries()) {
+    const saved = afterBatch.deals.find(item => item.id === row.id);
+    assert.equal(saved.stage, 'Lost');
+    assert.equal(saved.version, row.version + 1);
+    assert.equal(saved.lostReason, records[i].lostReason);
+    assert.equal(afterBatch.tasks.filter(task => task.targetType === 'deal' && task.targetId === row.id && task.title === title).length, 1);
+    const events = await batchHistory(row);
+    assert.equal(events.length, histories[i].length + 1);
+    assert.equal(events.at(-1).toStage, 'Lost');
+  }
+  assert.deepEqual(afterBatch.deals.find(row => row.id === unrelated.id), beforeBatch.deals.find(row => row.id === unrelated.id));
+  assert.deepEqual(afterBatch.deals.find(row => row.id === invalid.id), beforeBatch.deals.find(row => row.id === invalid.id));
+  assert.equal(afterBatch.deals.find(row => row.id === stale.id).stage, 'Lead');
+  assert.deepEqual(await Promise.all([stale, invalid, unrelated].map(batchHistory)), histories.slice(2));
+  reference += `; stage batch:${batchReceipt.batchId} (read-only preview, two Lost moves with follow-ups, stale and invalid rows, stable replay and saved results)`;
+
   if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
     const closure = await (await request('/api/custom-fields', 201, 'POST', {
       objectType: 'deal', kind: 'text', name: 'Closure qualification', required: false, unique: false,
@@ -359,7 +422,14 @@ try {
     const supportModule = '/clone-browser.mjs';
     const { checkHostedIntake } = await import(supportModule);
     const browserDeal = await stageDeal('Fictional proposal browser correction');
-    await checkHostedIntake({ origin: origin.origin, cookie, workspaceId, company, person, user: profile.user.id, readCrm: () => crm(200), browserDeal });
+    const batchName = 'Fictional browser batch deal';
+    const qualified = { [closure.id]: 'Fictional review complete' };
+    const batchDeals = [await newDeal(batchName, qualified), await newDeal(batchName, qualified), await newDeal(batchName)];
+    const makeStale = row => crm(200, 'PATCH', { type: 'deal', ...row, owner: 'Changed during browser preview' });
+    await checkHostedIntake({
+      origin: origin.origin, cookie, workspaceId, company, person, user: profile.user.id, readCrm: () => crm(200), browserDeal,
+      stageBatch: { name: batchName, deals: batchDeals, unrelated, makeStale },
+    });
   }
   reference += '; stage requirements reject atomically and persist zero/false with one follow-up across retries; lead intake replay and both handoff outcomes';
 } finally {

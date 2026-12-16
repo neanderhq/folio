@@ -1,17 +1,18 @@
 import { NextResponse } from 'next/server';
 import { createHash } from 'node:crypto';
-import { eq, and, isNull, not, sql } from 'drizzle-orm';
+import { eq, and, desc, isNull, not, sql } from 'drizzle-orm';
 import { getDb } from '../../../server/db';
-import { companies, people, deals, dealStageEvents, notes, tasks, recordChanges, memberships, notifications, leadIntakes, users } from '../../../server/schema';
+import { companies, people, deals, dealStageEvents, notes, tasks, recordChanges, memberships, notifications, leadIntakes, users, stageBatchReceipts } from '../../../server/schema';
 import { STAGES, CURRENCIES, CRM_COLLECTION_LIMIT } from '../../../shared/crm';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { CustomFieldError, customLock, saveCustomValues } from '../../../server/custom-fields';
-import { followupLock as identityLock, runFollowups, writableAssignee } from '../../../server/followups';
+import { followupLock as identityLock, planFollowups, runFollowups, writableAssignee } from '../../../server/followups';
 import { noteAuditOrigin, ordinaryNote } from '../../../server/note-csv';
 import { activeTask, visibleToRole } from '../../../server/record-visibility';
 import { checkCrmWriteBudget, CrmWriteBudgetError } from '../../../server/crm-write-budget';
 import { readBodyText } from '../../../server/request-body';
 import { checkStageRequirements, StageRequirementsError } from '../../../server/stage-requirements';
+import { MAX_STAGE_BATCH, type StageBatchResult, type StageBatchReceipt } from '../../../shared/stage-batch';
 
 export const dynamic = 'force-dynamic';
 type Target = 'company' | 'person' | 'deal';
@@ -31,8 +32,8 @@ function currency(value: unknown): typeof CURRENCIES[number] { const found = CUR
 function lostReason(value: unknown, selectedStage: string) { return selectedStage === 'Lost' ? required(value, 'Lost reason', 500) : null; }
 function targetType(value: unknown): Target { if (value !== 'company' && value !== 'person' && value !== 'deal') throw new InputError('Choose a company, person, or deal.'); return value; }
 async function exists(type: Target, targetId: number, workspaceId: string) { const rows = await getDb().select({ id: tableFor(type).id }).from(tableFor(type)).where(and(eq(tableFor(type).id, targetId), eq(tableFor(type).workspaceId, workspaceId), isNull(tableFor(type).deletedAt))).limit(1); if (!rows.length) throw new InputError('The linked record was not found.', 404); }
-async function bodyOf(request: Request) {
-  const text = await readBodyText(request, MAX_BODY_BYTES, () => new InputError('Form is too large (16 KiB maximum).', 413), { ignoreBOM: true });
+async function bodyOf(request: Request, maxBytes = MAX_BODY_BYTES) {
+  const text = await readBodyText(request, maxBytes, () => new InputError(`Form is too large (${maxBytes / 1024} KiB maximum).`, 413), { ignoreBOM: true });
   try {
     const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
@@ -40,6 +41,58 @@ async function bodyOf(request: Request) {
   } catch { throw new InputError('Provide a valid JSON form.'); }
 }
 type Transaction = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
+type DealRow = typeof deals.$inferSelect;
+type Changes = Record<string, { from: string | number | null; to: string | number | null }>;
+type Track = (key: string, from: string | number | null, to: string | number | null) => void;
+function trackChanges(changes: Changes): Track {
+  return (key, from, to) => { if (from !== to) changes[key] = { from, to }; };
+}
+async function currentDeal(tx: Transaction, workspaceId: string, recordId: number, lock: boolean) {
+  const query = tx.select().from(deals)
+    .where(and(eq(deals.id, recordId), eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).limit(1);
+  const [current] = await (lock ? query.for('update') : query);
+  if (!current) throw new InputError('The record was not found.', 404);
+  return current;
+}
+function checkDealVersion(current: DealRow, expectedVersion: number) {
+  if (current.version !== expectedVersion) throw new InputError('This record changed since you opened it. Your draft is still here; refresh before saving again.', 409);
+}
+async function dealValues(tx: Transaction, workspaceId: string, current: DealRow, b: Record<string, unknown>) {
+  const name = 'name' in b ? required(b.name, 'Deal name', 120) : current.name;
+  const companyId = 'companyId' in b ? id(b.companyId) : current.companyId;
+  const personId = 'personId' in b ? id(b.personId) : current.personId;
+  const selectedStage = 'stage' in b ? stage(b.stage) : current.stage;
+  const owner = 'owner' in b ? required(b.owner, 'Owner', 80) : current.owner;
+  const selectedCurrency = 'currency' in b ? currency(b.currency) : current.currency;
+  const valueCents = 'valueCents' in b ? Number(b.valueCents) : current.valueCents;
+  if (!Number.isSafeInteger(valueCents) || valueCents < 0 || valueCents > 2147483647) throw new InputError('Value must be a nonnegative whole number of currency minor units.');
+  const [linkedCompany] = await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.id, companyId), eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(1);
+  const [linkedPerson] = await tx.select({ id: people.id, companyId: people.companyId }).from(people).where(and(eq(people.id, personId), eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(1);
+  if (!linkedCompany || !linkedPerson) throw new InputError('The linked company or person was not found.', 404);
+  if (linkedPerson.companyId !== companyId) throw new InputError('The person must belong to the selected company.');
+  const reason = selectedStage === 'Lost' ? lostReason('lostReason' in b ? b.lostReason : current.stage === 'Lost' ? current.lostReason : undefined, selectedStage) : null;
+  return { name, companyId, personId, stage: selectedStage, owner, valueCents, currency: selectedCurrency, lostReason: reason };
+}
+async function saveDeal(tx: Transaction, workspaceId: string, actorId: string, current: DealRow, values: Awaited<ReturnType<typeof dealValues>>, customChanged = false) {
+  const { id: recordId, version } = current;
+  const { stage: selectedStage, lostReason: reason } = values;
+  const changes: Changes = {};
+  const track = trackChanges(changes);
+  for (const key of Object.keys(values) as (keyof typeof values)[]) track(key, current[key], values[key]);
+  const changed = Object.keys(changes).length > 0;
+  if (!changed && !customChanged) return current;
+  if (current.stage !== selectedStage) await checkStageRequirements(tx, workspaceId, recordId, selectedStage, values);
+  const now = new Date();
+  const wonClosedAt = selectedStage === current.stage ? current.wonClosedAt : selectedStage === 'Won' ? now : null;
+  const [saved] = await tx.update(deals).set({ ...values, wonClosedAt, version: version + 1 })
+    .where(and(eq(deals.id, recordId), eq(deals.workspaceId, workspaceId), eq(deals.version, version))).returning();
+  if (current.stage !== selectedStage) {
+    const [event] = await tx.insert(dealStageEvents).values({ workspaceId, dealId: recordId, fromStage: current.stage, toStage: selectedStage, changedAt: now, lostReason: reason }).returning();
+    await runFollowups(tx, workspaceId, actorId, recordId, selectedStage, event.id, now);
+  }
+  if (changed) await tx.insert(recordChanges).values({ workspaceId, actorId, recordType: 'deal', recordId, version: version + 1, changes });
+  return saved;
+}
 async function capacity(tx: Transaction, type: Target | 'note' | 'task', workspaceId: string) {
   const table = { ...{ company: companies, person: people, deal: deals }, note: notes, task: tasks }[type];
   const rows = type === 'company' ? await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(CRM_COLLECTION_LIMIT)
@@ -160,7 +213,15 @@ function fail(error: unknown) {
 }
 export async function GET(request: Request) {
   try {
-    const intake = new URL(request.url).searchParams.get('intake');
+    const params = new URL(request.url).searchParams;
+    if (params.get('view') === 'stage-batch') {
+      const { workspaceId, user } = await workspaceAccess(request, true);
+      const [saved] = await getDb().select({ receipt: stageBatchReceipts.receipt }).from(stageBatchReceipts)
+        .where(and(eq(stageBatchReceipts.workspaceId, workspaceId), eq(stageBatchReceipts.actorId, user.id)))
+        .orderBy(desc(stageBatchReceipts.createdAt), desc(stageBatchReceipts.batchId)).limit(1);
+      return NextResponse.json({ receipt: saved?.receipt ?? null });
+    }
+    const intake = params.get('intake');
     const { workspaceId, role } = await workspaceAccess(request, intake !== null);
     const db = getDb();
     if (intake !== null) return NextResponse.json(await intakeResult(db, workspaceId, id(intake)));
@@ -203,10 +264,95 @@ export async function POST(request: Request) { try {
   }
   return NextResponse.json(row[0], { status:201 });
 } catch(e) { return fail(e); } }
+async function stageBatch(body: Record<string, unknown>, workspaceId: string, actorId: string) {
+  const { mode, batchId } = body;
+  if (mode !== 'preview' && mode !== 'confirm') throw new InputError('Choose preview or confirm.');
+  if (mode === 'confirm' && (typeof batchId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(batchId))) {
+    throw new InputError('Send a valid batch ID.');
+  }
+  const destination = stage(body.stage);
+  if (!Array.isArray(body.records) || !body.records.length || body.records.length > MAX_STAGE_BATCH) {
+    throw new InputError(`Select 1–${MAX_STAGE_BATCH} deals.`);
+  }
+  const records = body.records.map((value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InputError('Choose valid deals.');
+    const item = value as Record<string, unknown>;
+    if (typeof item.id !== 'number' || item.id > 2147483647 || typeof item.version !== 'number') throw new InputError('Choose valid deals and versions.');
+    if (mode === 'confirm' && typeof item.approved !== 'boolean') throw new InputError('Confirm which deals were approved.');
+    return { id: id(item.id), version: versionOf(item.version), lostReason: destination === 'Lost' ? item.lostReason : undefined, approved: item.approved === true };
+  });
+  if (new Set(records.map(record => record.id)).size !== records.length) throw new InputError('Select each deal only once.');
+
+  const db = getDb();
+  async function review(tx: Transaction, confirm: boolean) {
+    const results: StageBatchResult[] = [];
+    let reservedTasks = 0;
+    for (const record of records) {
+      const result = { id: record.id, name: undefined as string | undefined };
+      try {
+        const validate = async (rowTx: Transaction): Promise<StageBatchResult> => {
+          const current = await currentDeal(rowTx, workspaceId, record.id, confirm && record.approved);
+          result.name = current.name;
+          checkDealVersion(current, record.version);
+          if (current.stage === destination) return { ...result, status: 'skipped', message: 'Already in this stage.' };
+          const values = await dealValues(rowTx, workspaceId, current, { stage: destination, lostReason: record.lostReason });
+          if (!confirm || !record.approved) {
+            await checkStageRequirements(rowTx, workspaceId, current.id, destination, values);
+            const rules = await planFollowups(rowTx, workspaceId, destination, reservedTasks);
+            if (confirm) return { ...result, status: 'skipped', message: 'Excluded by the preview. Preview again to move this deal.' };
+            reservedTasks += rules.length;
+            return { ...result, status: 'ready', message: 'Ready to move.' };
+          }
+          await saveDeal(rowTx, workspaceId, actorId, current, values);
+          return { ...result, status: 'moved', message: 'Stage updated.' };
+        };
+        // A failed follow-up must roll back this deal, including its audit rows.
+        results.push(confirm ? await tx.transaction(validate) : await validate(tx));
+      } catch (error) {
+        if (error instanceof InputError || error instanceof AccessError || error instanceof StageRequirementsError) {
+          results.push({ ...result, status: 'blocked', message: error.message });
+        } else {
+          if (!confirm) throw error;
+          console.error('CRM batch deal update failed', error);
+          results.push({ ...result, status: 'blocked', message: 'Stage could not be saved. Preview again to retry this deal.' });
+        }
+      }
+    }
+    return results;
+  }
+
+  if (mode === 'preview') {
+    const results = await db.transaction(tx => review(tx, false), { isolationLevel: 'repeatable read', accessMode: 'read only' });
+    return { stage: destination, results };
+  }
+  if (typeof batchId !== 'string') throw new InputError('Send a valid batch ID.');
+  const fingerprint = createHash('sha256').update(JSON.stringify({ destination, records })).digest('hex');
+  return db.transaction(async tx => {
+    await tx.execute(identityLock(workspaceId));
+    const [member] = await tx.select({ role: memberships.role }).from(memberships)
+      .where(and(eq(memberships.workspaceId, workspaceId), eq(memberships.userId, actorId))).for('share');
+    if (!member) throw new AccessError('Workspace not found.', 404);
+    if (member.role === 'Viewer') throw new AccessError('Viewers cannot change records.', 403);
+    const [previous] = await tx.select().from(stageBatchReceipts).where(and(
+      eq(stageBatchReceipts.workspaceId, workspaceId), eq(stageBatchReceipts.actorId, actorId), eq(stageBatchReceipts.batchId, batchId),
+    )).limit(1);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new InputError('This batch ID was already used for a different selection.', 409);
+      return previous.receipt;
+    }
+    await tx.execute(customLock(workspaceId));
+    const receipt: StageBatchReceipt = { batchId, stage: destination, results: await review(tx, true) };
+    await tx.insert(stageBatchReceipts).values({ workspaceId, actorId, batchId, fingerprint, receipt, createdAt: sql`clock_timestamp()` });
+    return receipt;
+  });
+}
 export async function PATCH(request: Request) { try {
   sameOrigin(request);
   const { workspaceId, user } = await workspaceAccess(request, true);
   checkCrmWriteBudget(workspaceId);
+  if (new URL(request.url).searchParams.get('view') === 'stage-batch') {
+    return NextResponse.json(await stageBatch(await bodyOf(request, 64 * 1024), workspaceId, user.id));
+  }
   const b = await bodyOf(request), recordId = id(b.id), db = getDb();
   if (b.type === 'intake') return NextResponse.json(await handoffIntake(workspaceId, user.id, recordId, b));
   if (b.type === 'task') {
@@ -247,8 +393,8 @@ export async function PATCH(request: Request) { try {
   if (!fields.length || fields.some(key => !allowed.includes(key))) throw new InputError('Choose valid fields to update.');
   const result = await db.transaction(async tx => {
     await tx.execute(identityLock(workspaceId));
-    const changes: Record<string, { from: string | number | null; to: string | number | null }> = {};
-    const track = (key: string, from: string | number | null, to: string | number | null) => { if (from !== to) changes[key] = { from, to }; };
+    const changes: Changes = {};
+    const track = trackChanges(changes);
     let saved: unknown;
     if (type === 'company') {
       const [current] = await tx.select().from(companies).where(and(eq(companies.id, recordId), eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).for('update').limit(1);
@@ -284,35 +430,11 @@ export async function PATCH(request: Request) { try {
       saved = Object.keys(changes).length ? (await tx.update(people).set({ name, email, companyId, version: current.version + 1 }).where(and(eq(people.id, recordId), eq(people.workspaceId, workspaceId), eq(people.version, expectedVersion))).returning())[0] : current;
     } else if (type === 'deal') {
       await tx.execute(customLock(workspaceId));
-      const [current] = await tx.select().from(deals).where(and(eq(deals.id, recordId), eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).for('update').limit(1);
-      if (!current) throw new InputError('The record was not found.', 404);
-      if (current.version !== expectedVersion) throw new InputError('This record changed since you opened it. Your draft is still here; refresh before saving again.', 409);
-      const name = 'name' in b ? required(b.name, 'Deal name', 120) : current.name;
-      const companyId = 'companyId' in b ? id(b.companyId) : current.companyId;
-      const personId = 'personId' in b ? id(b.personId) : current.personId;
-      const selectedStage = 'stage' in b ? stage(b.stage) : current.stage;
-      const owner = 'owner' in b ? required(b.owner, 'Owner', 80) : current.owner;
-      const selectedCurrency = 'currency' in b ? currency(b.currency) : current.currency;
-      const valueCents = 'valueCents' in b
-        ? (typeof b.valueCents === 'number' || typeof b.valueCents === 'string' && b.valueCents.trim() ? Number(b.valueCents) : NaN)
-        : current.valueCents;
-      if (!Number.isSafeInteger(valueCents) || valueCents < 0 || valueCents > 2147483647) throw new InputError('Value must be a nonnegative whole number of currency minor units.');
-      const [linkedCompany] = await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.id, companyId), eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(1);
-      const [linkedPerson] = await tx.select({ id: people.id, companyId: people.companyId }).from(people).where(and(eq(people.id, personId), eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(1);
-      if (!linkedCompany || !linkedPerson) throw new InputError('The linked company or person was not found.', 404);
-      if (linkedPerson.companyId !== companyId) throw new InputError('The person must belong to the selected company.');
-      const reason = selectedStage === 'Lost' ? lostReason('lostReason' in b ? b.lostReason : current.stage === 'Lost' ? current.lostReason : undefined, selectedStage) : null;
-      const now = new Date();
-      const wonClosedAt = selectedStage === current.stage ? current.wonClosedAt : selectedStage === 'Won' ? now : null;
-      track('name', current.name, name); track('companyId', current.companyId, companyId); track('personId', current.personId, personId);
-      track('stage', current.stage, selectedStage); track('owner', current.owner, owner); track('valueCents', current.valueCents, valueCents);
-      track('currency', current.currency, selectedCurrency); track('lostReason', current.lostReason, reason);
+      const current = await currentDeal(tx, workspaceId, recordId, true);
+      checkDealVersion(current, expectedVersion);
+      const values = await dealValues(tx, workspaceId, current, b);
       const customChanged = 'customValues' in b && await saveCustomValues(tx, workspaceId, 'deal', recordId, b.customValues, false);
-      if (current.stage !== selectedStage) {
-        await checkStageRequirements(tx, workspaceId, recordId, selectedStage, { name, companyId, personId, owner, valueCents, currency: selectedCurrency });
-      }
-      saved = customChanged || Object.keys(changes).length ? (await tx.update(deals).set({ name, companyId, personId, stage: selectedStage, owner, valueCents, currency: selectedCurrency, lostReason: reason, wonClosedAt, version: current.version + 1 }).where(and(eq(deals.id, recordId), eq(deals.workspaceId, workspaceId), eq(deals.version, expectedVersion))).returning())[0] : current;
-      if (current.stage !== selectedStage) { const [event] = await tx.insert(dealStageEvents).values({ workspaceId, dealId: recordId, fromStage: current.stage, toStage: selectedStage, changedAt: now, lostReason: reason }).returning(); await runFollowups(tx, workspaceId, user.id, recordId, selectedStage, event.id, now); }
+      return saveDeal(tx, workspaceId, user.id, current, values, customChanged);
     } else {
       const [current] = await tx.select().from(notes).where(and(eq(notes.id, recordId), eq(notes.workspaceId, workspaceId))).for('update').limit(1);
       if (!current) throw new InputError('The record was not found.', 404);

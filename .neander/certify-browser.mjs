@@ -155,7 +155,55 @@ export async function checkIntakeDraftSignOut({ page, origin, company, person, u
   }
 }
 
-export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal }) {
+async function checkStageBatch({ page, readCrm, stageBatch, check }) {
+  const navigation = page.getByRole('navigation', { name: 'Workspace', exact: true });
+  const openTable = async () => {
+    await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+    await page.getByRole('combobox', { name: 'View', exact: true }).click();
+    await page.getByRole('option', { name: 'Table', exact: true }).click();
+  };
+  const { deals, name, unrelated, makeStale } = stageBatch;
+  const [moved, stale, invalid] = deals;
+  const label = row => name + ' (deal #' + row.id + ')';
+  await openTable();
+  await page.getByRole('searchbox', { name: 'Search deals' }).fill(name);
+  for (const row of deals) {
+    await page.getByRole('checkbox', { name: 'Select ' + label(row), exact: true }).check();
+  }
+  assert.equal(await page.getByRole('checkbox', { name: /^Select / }).count(), deals.length);
+  await page.getByRole('button', { name: 'Move selected deals (3)', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Move selected deals', exact: true });
+  await dialog.getByLabel('Destination stage').selectOption('Lost');
+  for (const row of deals) {
+    await dialog.getByLabel('Lost reason for ' + label(row), { exact: true }).fill('Fictional project ended');
+  }
+  const before = await readCrm();
+  await dialog.getByRole('button', { name: 'Preview move', exact: true }).click();
+  await dialog.getByRole('heading', { name: '2 of 3 ready to move to Lost', exact: true }).waitFor();
+  await dialog.getByText(/Required for Lost: Closure qualification/).waitFor();
+  assert.deepEqual(await readCrm(), before, 'Preview leaves deals and tasks unchanged');
+  check('filtered-batch-read-only-preview', true);
+
+  await makeStale(stale);
+  await dialog.getByRole('button', { name: 'Confirm move for 2 deals', exact: true }).click();
+  await page.getByRole('heading', { name: 'Saved results · Lost', exact: true }).waitFor();
+  const after = await readCrm();
+  assert.equal(after.deals.find(row => row.id === moved.id).stage, 'Lost');
+  assert.deepEqual(after.deals.find(row => row.id === unrelated.id), before.deals.find(row => row.id === unrelated.id));
+  await page.reload();
+  await openTable();
+  await page.getByRole('button', { name: 'Last batch results', exact: true }).click();
+  const saved = page.getByRole('region', { name: 'Saved outcomes' });
+  for (const [row, outcome] of [[moved, 'Stage updated.'], [stale, 'changed since'], [invalid, 'Required for Lost: Closure qualification']]) {
+    await saved.getByRole('listitem').filter({ hasText: label(row) }).filter({ hasText: outcome }).waitFor();
+  }
+  await page.getByRole('dialog', { name: 'Stage batch results', exact: true })
+    .getByRole('button', { name: 'Close dialog', exact: true }).click();
+  check('batch-results-and-errors-after-reload', true);
+  await page.reload();
+}
+
+export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal, stageBatch }) {
   const runtime = '/certification-browser/probe.mjs';
   const { verifyBrowser } = await import(runtime);
   await verifyBrowser({ origin, cookie, scenario: 'folio-intake-booking-recovery' }, async (page, check) => {
@@ -213,6 +261,7 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
     assert.equal(lost.owner, 'Fictional revised owner');
     check('lost-draft-survives-rejection-and-unrelated-field-save', true);
     await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
+    await checkStageBatch({ page, readCrm, stageBatch, check });
     await checkIntakeRecovery({ page, origin, company, person, user, readCrm });
     check('intake-correction-replay-and-booking', true);
     await checkIntakeDraftSignOut({ page, origin, company, person, user });

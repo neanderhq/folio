@@ -25,6 +25,47 @@ async function main(){
   await page.getByLabel('Rule name',{exact:true}).focus();await page.keyboard.press('Tab');assert.equal(await page.getByRole('combobox',{name:/^When deal enters/}).evaluate(e=>e===document.activeElement),true);await page.getByRole('button',{name:'Save follow-up rule',exact:true}).focus();await page.keyboard.press('Enter');await page.getByText('Rule saved. It applies to future stage changes.',{exact:true}).waitFor();await snap('features-desktop-followup-rule');
   await page.goto(new URL(`/?workspace=${workspace}&recordType=deal&recordId=${deal.id}`,origin).href);await page.getByRole('heading',{name:'CFV3 Cedar pilot',exact:true}).waitFor();const stage=page.getByRole('combobox',{name:'Pipeline stage',exact:true});await stage.focus();await page.keyboard.press('p');await page.keyboard.press('Enter');await page.getByText('Stage updated.',{exact:true}).first().waitFor();assert.equal(await stage.inputValue(),'Proposal');await page.keyboard.press('Escape');await nav('Follow-ups');await page.getByRole('heading',{name:'Recent follow-up outcomes',exact:true}).waitFor();await page.getByText('Review Cedar proposal',{exact:true}).last().waitFor();assert.equal((await request('get','/api/followups')).history.length,1);await snap('features-desktop-followup-history');checks.push('Keyboard rule creation and stage entry produce one persisted task/history');
   await page.getByRole('button',{name:'Edit Proposal next step',exact:true}).click();await page.getByLabel('Follow-up task title',{exact:true}).fill('Retained local rule draft');let rules=await request('get','/api/followups');await request('post','/api/followups',{...rules.rules[0],title:'Latest saved rule'});await page.getByRole('button',{name:'Save follow-up rule',exact:true}).click();await page.getByRole('alert').filter({hasText:'draft is retained'}).waitFor();assert.equal(await page.getByLabel('Follow-up task title',{exact:true}).inputValue(),'Retained local rule draft');await snap('features-rule-conflict');await page.getByRole('button',{name:'Reload saved rule',exact:true}).click();await page.getByLabel('Follow-up task title',{exact:true}).filter({visible:true}).evaluate(e=>e);await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('input[maxlength="160"]')?.value==='Latest saved rule');checks.push('Rule conflict retains draft and explicit reload recovers');
+  const createBatchDeal = () => request('post', '/api/crm', {
+    type: 'deal', name: 'CFV3 Batch duplicate', companyId: company.id, personId: person.id,
+    stage: 'Lead', owner: 'Fictional owner', valueCents: 0,
+  }, 201);
+  const batchDeals = [await createBatchDeal(), await createBatchDeal(), await createBatchDeal()];
+  const [batchMoved, batchStale, batchInvalid] = batchDeals;
+  const label = (row: { id: number }) => `CFV3 Batch duplicate (deal #${row.id})`;
+  await page.reload();
+  await nav('Deals');
+  await page.getByRole('combobox', { name: 'View', exact: true }).click();
+  await page.getByRole('option', { name: 'Table', exact: true }).click();
+  await page.getByRole('searchbox', { name: 'Search deals' }).fill('CFV3 Batch duplicate');
+  assert.equal(await page.getByRole('checkbox', { name: /^Select CFV3 Batch duplicate/ }).count(), 3);
+  assert.equal(await page.getByRole('button', { name: 'CFV3 Cedar pilot', exact: false }).count(), 0);
+  for (const row of batchDeals) await page.getByRole('checkbox', { name: `Select ${label(row)}`, exact: true }).check();
+  await page.getByRole('button', { name: 'Move selected deals (3)', exact: true }).click();
+  const batchDialog = page.getByRole('dialog', { name: 'Move selected deals' });
+  await batchDialog.getByLabel('Destination stage').selectOption('Lost');
+  await batchDialog.getByLabel(`Lost reason for ${label(batchMoved)}`, { exact: true }).fill('Fictional project ended');
+  await batchDialog.getByLabel(`Lost reason for ${label(batchStale)}`, { exact: true }).fill('Fictional timing');
+  const beforeBatch = await request('get', '/api/crm');
+  await batchDialog.getByRole('button', { name: 'Preview move' }).click();
+  await batchDialog.getByRole('heading', { name: '2 of 3 ready to move to Lost' }).waitFor();
+  await batchDialog.getByRole('region', { name: 'Preview outcomes' }).getByText(label(batchInvalid), { exact: true }).waitFor();
+  await batchDialog.getByText(/Lost reason must be/).waitFor();
+  assert.deepEqual(await request('get', '/api/crm'), beforeBatch);
+  await request('patch', '/api/crm', { type: 'deal', id: batchStale.id, version: batchStale.version, owner: 'Changed after preview' });
+  await batchDialog.getByRole('button', { name: 'Confirm move for 2 deals' }).click();
+  await page.getByRole('heading', { name: 'Saved results · Lost' }).waitFor();
+  assert.equal((await request('get', '/api/crm')).deals.find((row: { id: number }) => row.id === batchMoved.id).stage, 'Lost');
+  await page.reload();
+  await nav('Deals');
+  await page.getByRole('combobox', { name: 'View', exact: true }).click();
+  await page.getByRole('option', { name: 'Table', exact: true }).click();
+  await page.getByRole('button', { name: 'Last batch results' }).click();
+  const saved = page.getByRole('region', { name: 'Saved outcomes' });
+  await saved.getByRole('listitem').filter({ hasText: label(batchMoved) }).filter({ hasText: 'Stage updated.' }).waitFor();
+  await saved.getByRole('listitem').filter({ hasText: label(batchStale) }).filter({ hasText: 'changed since' }).waitFor();
+  await saved.getByRole('listitem').filter({ hasText: label(batchInvalid) }).filter({ hasText: 'Lost reason must be' }).waitFor();
+  await page.getByRole('button', { name: 'Close dialog' }).filter({ visible: true }).click();
+  checks.push('Filtered deal selection, distinguishable duplicate names, read-only preview and saved per-deal outcomes after reload');
   const list=(await request('post','/api/lists',{action:'create',name:'CFV3 Active opportunities',objectType:'deal',visibility:'private'},201)).list;for(const d of [deal,other])await request('post','/api/lists',{action:'addEntry',listId:list.id,recordId:d.id},201);
   await page.goto(new URL(`/?workspace=${workspace}&list=${list.id}`,origin).href);await page.getByRole('heading',{name:'Saved views',exact:true}).waitFor();const picker=page.locator('.list-picker').first();assert.equal(await picker.evaluate(e=>{const b=e.getBoundingClientRect(),s=e.querySelector('small')!.getBoundingClientRect();return s.top>=b.top-1&&s.bottom<=b.bottom+1}),true,'List metadata must stay inside its tile');const pickerAxe=await new AxeBuilder({page}).include('.list-layout>aside').withTags(['wcag2a','wcag2aa']).analyze();assert.deepEqual(pickerAxe.violations,[],'Populated list tile text must retain contrast');await page.getByText('View options · filter, sort & columns',{exact:true}).click();
   const condition=async(index:number,field:string,op:string,value:string)=>{await page.getByRole('button',{name:'Add AND condition',exact:true}).click();await page.getByRole('combobox',{name:new RegExp(`^Condition ${index} field`)}).selectOption(field);await page.getByRole('combobox',{name:new RegExp(`^Condition ${index} operator`)}).selectOption(op);const v=page.getByLabel(`Condition ${index} value`);if(await v.evaluate(e=>e.tagName)==='SELECT')await v.selectOption(value);else await v.fill(value);};

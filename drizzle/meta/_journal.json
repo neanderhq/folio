@@ -149,6 +149,7 @@
       "tag": "0020_note_imports",
       "breakpoints": true
     }
-  , {"idx": 21, "version": "7", "when": 1797379200004, "tag": "0021_deal_stage_requirements", "breakpoints": true}
+  , {"idx": 21, "version": "7", "when": 1797379200004, "tag": "0021_deal_stage_requirements", "breakpoints": true},
+    {"idx": 22, "version": "7", "when": 1797400000000, "tag": "0022_stage_batch_receipts", "breakpoints": true}
   ]
 }

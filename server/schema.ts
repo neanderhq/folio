@@ -219,3 +219,15 @@ export const accountEmailLimits = pgTable('crm_account_email_limits', {
  windowStartedAt: timestamp('window_started_at',{withTimezone:true}).notNull().defaultNow(),
  attempts: integer('attempts').notNull().default(1),
 });
+
+export const stageBatchReceipts = pgTable('crm_stage_batch_receipts', {
+  workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  actorId: uuid('actor_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  batchId: uuid('batch_id').notNull(),
+  fingerprint: text('fingerprint').notNull(),
+  receipt: jsonb('receipt').$type<import('../shared/stage-batch').StageBatchReceipt>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, table => [
+  primaryKey({ columns: [table.workspaceId, table.actorId, table.batchId] }),
+  index('crm_stage_batch_receipts_latest_idx').on(table.workspaceId, table.actorId, table.createdAt),
+]);
