@@ -77,6 +77,7 @@ export const tasks = pgTable('tasks', {
   targetId: integer('target_id').notNull(), title: varchar('title', { length: 160 }).notNull(),
   dueDate: date('due_date'), done: boolean('done').notNull().default(false),
   cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  archivedAt: timestamp('archived_at', { withTimezone: true }), archivedBy: uuid('archived_by').references(() => users.id),
   assigneeId: uuid('assignee_id').references(() => users.id), version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('tasks_target_idx').on(t.targetType, t.targetId), index('tasks_due_idx').on(t.done, t.dueDate), index('tasks_assignee_idx').on(t.workspaceId, t.assigneeId, t.done)]);

@@ -7,7 +7,7 @@ import { STAGES, CURRENCIES } from '../../../shared/crm';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { CustomFieldError, customLock, saveCustomValues } from '../../../server/custom-fields';
 import { followupLock as identityLock, runFollowups, writableAssignee } from '../../../server/followups';
-import { visibleToRole } from '../../../server/record-visibility';
+import { activeTask, visibleToRole } from '../../../server/record-visibility';
 import { checkCrmWriteBudget, CrmWriteBudgetError } from '../../../server/crm-write-budget';
 import { readBodyText } from '../../../server/request-body';
 
@@ -45,7 +45,7 @@ async function capacity(tx: Transaction, type: Target | 'note' | 'task', workspa
   const rows = type === 'company' ? await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(MAX_RECORDS_PER_COLLECTION)
     : type === 'person' ? await tx.select({ id: people.id }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(MAX_RECORDS_PER_COLLECTION)
     : type === 'deal' ? await tx.select({ id: deals.id }).from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).limit(MAX_RECORDS_PER_COLLECTION)
-    : type === 'task' ? await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt))).limit(MAX_RECORDS_PER_COLLECTION)
+    : type === 'task' ? await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.workspaceId, workspaceId), activeTask())).limit(MAX_RECORDS_PER_COLLECTION)
     : await tx.select({ id: table.id }).from(table).where(eq(table.workspaceId, workspaceId)).limit(MAX_RECORDS_PER_COLLECTION);
   if (rows.length >= MAX_RECORDS_PER_COLLECTION) throw new InputError(`The workspace has reached its ${MAX_RECORDS_PER_COLLECTION} ${type} record limit.`, 409);
 }
@@ -57,7 +57,7 @@ const intakeAssignee = (tx: Transaction, workspaceId: string, assigneeId: string
 
 async function intakeResult(db: Pick<Transaction, 'select'>, workspaceId: string, dealId: number) {
   const [row] = await db.select({ dealId: deals.id, companyId: deals.companyId, personId: deals.personId,
-    taskId: leadIntakes.taskId, assigneeId: tasks.assigneeId, cancelledAt: tasks.cancelledAt,
+    taskId: leadIntakes.taskId, assigneeId: tasks.assigneeId, cancelledAt: tasks.cancelledAt, archivedAt: tasks.archivedAt,
     outcome: leadIntakes.outcome, reason: leadIntakes.reason, resolvedAt: leadIntakes.resolvedAt, resolvedBy: leadIntakes.resolvedBy,
   }).from(leadIntakes)
     .innerJoin(deals, and(eq(deals.id, leadIntakes.dealId), eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt)))
@@ -168,7 +168,7 @@ export async function GET(request: Request) {
       tx.select().from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt), visibleToRole(people, role))).orderBy(people.name).limit(limit),
       tx.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role))).orderBy(deals.createdAt).limit(limit),
       tx.select().from(notes).where(eq(notes.workspaceId, workspaceId)).orderBy(notes.createdAt).limit(limit),
-      tx.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt))).orderBy(tasks.createdAt).limit(limit),
+      tx.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), activeTask())).orderBy(tasks.createdAt).limit(limit),
     ]), { isolationLevel: 'repeatable read', accessMode: 'read only' });
     if ([companyRows, personRows, dealRows, noteRows, taskRows].some(rows => rows.length > MAX_RECORDS_PER_COLLECTION))
       throw new InputError('The workspace has exceeded its 500-record collection limit. Contact the demo owner to reduce the dataset.', 409);
@@ -226,7 +226,7 @@ export async function PATCH(request: Request) { try {
       const assigneeId='assigneeId' in b?assigneeOf(b.assigneeId):current.assigneeId;
       if (intake) {
         if (role !== 'Admin' && current.assigneeId !== user.id) throw new InputError('Only the follow-up owner or a workspace Admin can edit this task.', 403);
-        if (current.cancelledAt || (intake.outcome && (!done || assigneeId !== current.assigneeId))) throw new InputError('The intake handoff has already stopped follow-up.', 409);
+        if (current.cancelledAt || current.archivedAt || (intake.outcome && (!done || assigneeId !== current.assigneeId))) throw new InputError('The intake handoff has already stopped follow-up.', 409);
         if (!assigneeId || !dueDate || dueDate.startsWith('0000-')) throw new InputError('Intake follow-up requires an owner and a valid due date.');
         if (assigneeId !== current.assigneeId || (!done && current.done)) await intakeAssignee(tx, workspaceId, assigneeId);
       }
@@ -317,7 +317,7 @@ export async function PATCH(request: Request) { try {
   });
   return NextResponse.json(result);
 } catch(e) { return fail(e); } }
-export async function DELETE(request: Request) { try { sameOrigin(request); const { workspaceId } = await workspaceAccess(request, true); checkCrmWriteBudget(workspaceId); const b=await bodyOf(request), db=getDb(), recordId=id(b.id); let row;
+export async function DELETE(request: Request) { try { sameOrigin(request); const { workspaceId, user } = await workspaceAccess(request, true); checkCrmWriteBudget(workspaceId); const b=await bodyOf(request), db=getDb(), recordId=id(b.id); let row;
   if (b.type==='note') { const expectedVersion=versionOf(b.version); row=await db.delete(notes).where(and(eq(notes.id,recordId), eq(notes.workspaceId,workspaceId), eq(notes.version,expectedVersion))).returning(); if (!row.length) { const current=await db.select({id:notes.id}).from(notes).where(and(eq(notes.id,recordId), eq(notes.workspaceId,workspaceId))).limit(1); if (current.length) throw new InputError('This note changed since you opened it. Refresh before removing it.',409); } }
   else if (b.type==='task') {
     const expectedVersion = versionOf(b.version);
@@ -325,8 +325,18 @@ export async function DELETE(request: Request) { try { sameOrigin(request); cons
       await tx.execute(identityLock(workspaceId));
       const [intake] = await tx.select({ taskId: leadIntakes.taskId }).from(leadIntakes)
         .where(and(eq(leadIntakes.workspaceId, workspaceId), eq(leadIntakes.taskId, recordId))).limit(1);
-      if (intake) throw new InputError('Keep the intake reminder for the handoff history.', 409);
       const scope = and(eq(tasks.id, recordId), eq(tasks.workspaceId, workspaceId));
+      if (intake) {
+        const role = await intakeRole(tx, workspaceId, user.id);
+        const [current] = await tx.select().from(tasks).where(scope).for('update').limit(1);
+        if (!current) return [];
+        if (role !== 'Admin' && current.assigneeId !== user.id) throw new InputError('Only the follow-up owner or a workspace Admin can archive this reminder.', 403);
+        if (current.archivedAt) return [current];
+        if (current.version !== expectedVersion) throw new InputError('This task changed. Refresh before archiving it.', 409);
+        if (!current.done) throw new InputError('Complete the intake reminder before archiving it.', 409);
+        return tx.update(tasks).set({ archivedAt: new Date(), archivedBy: user.id, version: current.version + 1 })
+          .where(scope).returning();
+      }
       const deleted = await tx.delete(tasks).where(and(scope, eq(tasks.version, expectedVersion))).returning();
       if (!deleted.length && (await tx.select({ id: tasks.id }).from(tasks).where(scope).limit(1)).length) {
         throw new InputError('This task changed since you opened it. Refresh before removing it.', 409);

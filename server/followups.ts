@@ -1,3 +1,4 @@
+import { activeTask } from './record-visibility';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { AccessError } from './auth';
 import { getDb } from './db';
@@ -31,7 +32,7 @@ export function dueDate(now: Date, timeZone: string, offsetDays: number) {
 export async function runFollowups(tx: Tx, workspaceId: string, actorId: string, dealId: number, stage: string, stageEventId: number, now: Date) {
   const rules = await tx.select().from(followupRules).where(and(eq(followupRules.workspaceId, workspaceId), eq(followupRules.stage, stage), eq(followupRules.enabled, true))).orderBy(followupRules.id);
   if (!rules.length) return;
-  const [{ count }] = await tx.select({ count: sql<number>`count(*)::int` }).from(tasks).where(and(eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt)));
+  const [{ count }] = await tx.select({ count: sql<number>`count(*)::int` }).from(tasks).where(and(eq(tasks.workspaceId, workspaceId), activeTask()));
   if (count + rules.length > 500) throw new AccessError('Stage not saved: follow-ups would exceed the 500-task limit. Remove completed tasks or disable a rule, then retry.', 409);
   for (const rule of rules) {
     await writableAssignee(tx, workspaceId, rule.assigneeId);

@@ -40,9 +40,11 @@ async function main() {
     const company = await request('post', '/api/crm', { type: 'company', name: 'Cedar UI Demo', domain: 'cedar-ui.example' }, 201);
     const person = await request('post', '/api/crm', { type: 'person', name: 'Mira UI Demo', companyId: company.id }, 201);
     const deal = await request('post', '/api/crm', { type: 'deal', name: 'Cedar UI pilot', companyId: company.id, personId: person.id, owner: 'Sam Demo', stage: 'Lead', currency: 'USD', valueCents: 10000 }, 201);
+    const clinic = await request('post', '/api/crm', { type: 'company', name: 'Fictional Intake Clinic', domain: 'intake-clinic.example.test' }, 201);
+    const prospect = await request('post', '/api/crm', { type: 'person', name: 'Morgan Intake Demo', companyId: clinic.id }, 201);
     await page.goto(new URL(`/?workspace=${workspace}`, origin).href);
     await page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }).waitFor();
-    await checkIntakeRecovery({ page, origin, company, person, user, readCrm: () => request('get', '/api/crm') });
+    await checkIntakeRecovery({ page, origin, company: clinic, person: prospect, user, readCrm: () => request('get', '/api/crm') });
     await page.goto(new URL(`/?workspace=${workspace}`, origin).href);
     await page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }).waitFor();
     for (const width of [1440, 1024]) {

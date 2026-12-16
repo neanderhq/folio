@@ -6,7 +6,7 @@ import { deals, tasks } from '../../../server/schema';
 import { currentReport } from '../../../server/reports';
 import { activeRecordIds } from '../../../server/record-lifecycle';
 
-import { visibleToRole } from '../../../server/record-visibility';
+import { activeTask, visibleToRole } from '../../../server/record-visibility';
 
 export const dynamic = 'force-dynamic';
 export async function GET(request: Request) { try {
@@ -17,7 +17,7 @@ export async function GET(request: Request) { try {
   const db = getDb();
   const [dealRows, taskRows] = await Promise.all([
     db.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role))).limit(501),
-    db.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt))).limit(501),
+    db.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), activeTask())).limit(501),
   ]);
   if (dealRows.length > 500 || taskRows.length > 500) throw new AccessError('Reports require a workspace below the 500-record limit.', 409);
   const visible = await activeRecordIds(workspaceId, role);

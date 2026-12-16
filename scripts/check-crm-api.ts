@@ -169,6 +169,27 @@ try {
   assert.deepEqual(after.find((item: any) => item.id === completed.data.taskId), done.data);
   assert.ok(!after.some((item: any) => [first.data.taskId, takeover.data.taskId].includes(item.id)));
   assert.ok(!(await inbox()).data.notifications.some((item: any) => item.taskId === first.data.taskId));
+  const archive = (id: number, version: number) => call(crmDelete, 'DELETE', { type: 'task', id, version }, viewer.cookie, owner.workspaceId);
+  assert.equal((await archive(reused.data.taskId, 1)).response.status, 409);
+  const archivePayload = { workspaceId: owner.workspaceId, dealId: deal.data.id };
+  await client.query(`INSERT INTO tasks (workspace_id,target_type,target_id,title,done)
+    SELECT $1,'deal',$2,'Fictional capacity task ' || number,true FROM generate_series(1,500-(
+      SELECT count(*)::integer FROM tasks WHERE workspace_id=$1 AND cancelled_at IS NULL AND archived_at IS NULL)) AS number`,
+    [archivePayload.workspaceId, archivePayload.dealId]);
+  const replacement = { type: 'task', targetType: 'deal', targetId: deal.data.id, title: 'New task after archiving completed intake' };
+  assert.equal((await call(crmPost, 'POST', replacement, owner.cookie, owner.workspaceId)).response.status, 409);
+  assert.equal((await archive(completed.data.taskId, done.data.version - 1)).response.status, 409);
+  assert.equal((await archive(completed.data.taskId, done.data.version)).response.status, 200);
+  const archived = (await read(completed.data.dealId)).data;
+  assert.equal(archived.taskId, completed.data.taskId);
+  assert.equal(archived.outcome, 'Booked');
+  assert.equal(archived.reason, 'Fictional handoff confirmed');
+  assert.ok(archived.archivedAt);
+  assert.equal(archived.cancelledAt, null);
+  assert.equal((await call(crmPost, 'POST', replacement, owner.cookie, owner.workspaceId)).response.status, 201);
+  assert.equal((await archive(completed.data.taskId, done.data.version)).response.status, 200);
+  assert.ok(!(await call(crmGet, 'GET', undefined, viewer.cookie, owner.workspaceId)).data.tasks
+    .some((item: any) => item.id === completed.data.taskId));
   const reassign = { type: 'task', id: completed.data.taskId, version: done.data.version, assigneeId: users[0] };
   assert.equal((await call(crmPatch, 'PATCH', reassign, viewer.cookie, viewer.workspaceId)).response.status, 404);
   assert.equal((await call(crmGet, 'GET', undefined, viewer.cookie, viewer.workspaceId, `?intake=${linked.id}`)).response.status, 404);

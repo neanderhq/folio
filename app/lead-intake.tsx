@@ -9,6 +9,8 @@ type Company = { id: number; name: string };
 type Person = { id: number; name: string; companyId: number };
 type IntakeResult = {
   dealId: number;
+  taskId: number | null;
+  archivedAt: string | null;
   assigneeId: string | null;
   cancelledAt: string | null;
   outcome: 'Booked' | 'Taken over' | null;
@@ -17,13 +19,17 @@ type IntakeResult = {
   resolvedBy: string | null;
 };
 
+class IntakeRejection extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
 async function intakeRequest(workspaceId: string, method: 'POST' | 'PATCH', body: object): Promise<IntakeResult> {
   const response = await fetch('/api/crm', {
     method, headers: { 'x-workspace-id': workspaceId, 'content-type': 'application/json' },
     body: JSON.stringify({ type: 'intake', ...body }),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Could not save the intake.');
+  if (!response.ok) throw new IntakeRejection(result.error || 'Could not save the intake.', response.status);
   return result;
 }
 
@@ -58,13 +64,13 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
   const customFields = (type: Field['objectType']) => <CreationFields type={type} fields={fields} values={custom}
     change={(id, value) => setCustom(old => ({ ...old, [id]: value }))} />;
 
-  async function send(body: Submission) {
+  async function send(body: Submission, retrying = false) {
     if (sending.current) return;
     sending.current = true;
     setPending(true);
     setError('');
+    const saved = JSON.stringify(body);
     try {
-      const saved = JSON.stringify(body);
       try {
         sessionStorage.setItem(storageKey, saved);
       } catch {
@@ -80,6 +86,15 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
         await onSaved(result.dealId);
       }
     } catch (cause) {
+      const editable = !retrying && cause instanceof IntakeRejection && [400, 401, 403, 404, 409, 413, 422, 429].includes(cause.status);
+      if (editable) {
+        try {
+          if (sessionStorage.getItem(storageKey) === saved) sessionStorage.removeItem(storageKey);
+          if (mounted.current) setSubmission(null);
+        } catch {
+          // Preserve the recovery view if the browser could not clear the saved request.
+        }
+      }
       if (mounted.current) setError(cause instanceof Error ? cause.message : 'Could not confirm the intake was saved.');
     } finally {
       sending.current = false;
@@ -107,19 +122,20 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
     }
   }
 
-  if (submission) return <div className="create">
+  return <>
+    {submission && <div className="create">
     <p>{pending ? 'Saving' : 'Awaiting confirmation for'} <strong>{submission.name}</strong>.</p>
     {error && <p className="alert" role="alert">{error}</p>}
     {!pending && <>
       <p className="muted">Retry to confirm the original submission. Discarding clears this retry and leaves any saved records in place.</p>
-      <AppButton className="primary" onClick={() => void send(submission)}>Retry intake</AppButton>
+      <AppButton className="primary" onClick={() => void send(submission, true)}>Retry intake</AppButton>
       <AppButton onClick={discard}>Discard submission</AppButton>
     </>}
-  </div>;
-
-  return <form className="create" onSubmit={submit}>
+    </div>}
+    <div hidden={Boolean(submission)}>
+    <form className="create" onSubmit={submit}>
     <fieldset className="formgrid" disabled={pending}>
-      <label className="field">Company<select name="companyId" value={companyId} onChange={event => { setCompanyId(event.target.value); setPersonId(''); }}>
+      <label className="field">Company<select name="companyId" aria-label="Company" value={companyId} onChange={event => { setCompanyId(event.target.value); setPersonId(''); }}>
         <option value="">Create a company</option>{companies.map(company => <option key={company.id} value={company.id}>{company.name}</option>)}
       </select></label>
       {!companyId && <>
@@ -127,7 +143,7 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
         <label className="field">Company domain · optional<AppInput name="domain" maxLength={253} /></label>
         {customFields('company')}
       </>}
-      {companyId && <label className="field">Contact<select name="personId" value={personId} onChange={event => setPersonId(event.target.value)}>
+      {companyId && <label className="field">Contact<select name="personId" aria-label="Contact" value={personId} onChange={event => setPersonId(event.target.value)}>
         <option value="">Create a contact</option>{people.filter(person => String(person.companyId) === companyId).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
       </select></label>}
       {!personId && <>
@@ -136,7 +152,7 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
         {customFields('person')}
       </>}
       <label className="field">Deal name<AppInput name="name" required maxLength={120} /></label>
-      <label className="field">Follow-up owner<select name="assigneeId" required defaultValue="">
+      <label className="field">Follow-up owner<select name="assigneeId" aria-label="Follow-up owner" required defaultValue="">
         <option value="">Choose a teammate</option>{members.filter(member => member.role === 'Admin' || member.role === 'Member').map(member => <option key={member.id} value={member.id}>{member.email}</option>)}
       </select></label>
       <label className="field">Due date<AppInput name="dueDate" type="date" required /></label>
@@ -144,7 +160,8 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
     </fieldset>
     {error && <p className="alert" role="alert">{error}</p>}
     <AppButton className="primary" disabled={pending}>{pending ? 'Saving…' : 'Create intake'}</AppButton>
-  </form>;
+    </form></div>
+  </>;
 }
 
 export function IntakeHandoff({ workspaceId, dealId, userId, admin, members, tasks, onSaved }: {
@@ -180,7 +197,23 @@ export function IntakeHandoff({ workspaceId, dealId, userId, admin, members, tas
     } finally { setPending(false); }
   }
 
+  async function archiveReminder(task: Task) {
+    setPending(true); setError('');
+    try {
+      const response = await fetch('/api/crm', {
+        method: 'DELETE', headers: { 'x-workspace-id': workspaceId, 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'task', id: task.id, version: task.version }),
+      });
+      if (!response.ok) throw new Error((await response.json()).error || 'Could not archive the completed reminder.');
+      await onSaved();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not archive the completed reminder.');
+    } finally { setPending(false); }
+  }
+
   if (!result && !error) return null;
+  const completed = tasks.find(task => task.id === result?.taskId && task.done);
+  const canManage = admin || result?.assigneeId === userId;
   const owner = members.find(member => member.id === result?.assigneeId);
   const resolver = members.find(member => member.id === result?.resolvedBy);
   return <section>
@@ -191,8 +224,11 @@ export function IntakeHandoff({ workspaceId, dealId, userId, admin, members, tas
       {result.cancelledAt && <p>Intake reminder cancelled.</p>}
       {result.resolvedAt && <p className="muted">{resolver?.email && resolver.email + ' · '}{new Date(result.resolvedAt).toLocaleString()}</p>}
     </div>}
-    {result && !result.outcome && (admin || result.assigneeId === userId) && <form onSubmit={submit}>
-      <label className="field">Handoff outcome<select name="outcome" required defaultValue="" disabled={pending}>
+    {result?.archivedAt && <p>Completed intake reminder archived.</p>}
+    {canManage && completed && !result?.archivedAt && <AppButton type="button" disabled={pending}
+      onClick={() => void archiveReminder(completed)}>Archive completed intake reminder</AppButton>}
+    {result && !result.outcome && canManage && <form onSubmit={submit}>
+      <label className="field">Handoff outcome<select name="outcome" aria-label="Handoff outcome" required defaultValue="" disabled={pending}>
         <option value="">Choose an outcome</option><option>Booked</option><option>Taken over</option>
       </select></label>
       <label className="field">Handoff reason<AppTextarea name="reason" required maxLength={500} disabled={pending} /></label>

@@ -133,6 +133,12 @@ try {
     await crm(404, 'PATCH', { type: 'task', id: intake.taskId, version: 1, assigneeId: profile.user.id });
     workspaceId = workspace.id;
   }
+  if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
+    const person = await crm(201, 'POST', { type: 'person', name: 'Fictional browser prospect', companyId: company.id });
+    const supportModule = '/clone-browser.mjs';
+    const { checkHostedIntake } = await import(supportModule);
+    await checkHostedIntake({ origin: origin.origin, cookie, workspaceId, company, person, user: profile.user.id, readCrm: () => crm(200) });
+  }
   reference += '; lead intake replay and both handoff outcomes';
 } finally {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
