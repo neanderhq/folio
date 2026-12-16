@@ -3,6 +3,7 @@ import { AccessError, workspaceAccess } from '../../../../server/auth';
 import { getDb } from '../../../../server/db';
 import { companies, people, deals, notes, recordChanges, users } from '../../../../server/schema';
 import { activeRecordIds } from '../../../../server/record-lifecycle';
+import { ordinaryNote } from '../../../../server/note-csv';
 
 export const dynamic = 'force-dynamic';
 export async function GET(request: Request) {
@@ -20,7 +21,7 @@ export async function GET(request: Request) {
       const visible = await activeRecordIds(workspaceId, role, tx);
       if (type !== 'note' && !visible(type, id)) return Response.json({ error: 'The record was not found.' }, { status: 404 });
       if (type === 'note') {
-        const [note] = await tx.select({ targetType: notes.targetType, targetId: notes.targetId }).from(notes).where(and(eq(notes.id, id), eq(notes.workspaceId, workspaceId))).limit(1);
+        const [note] = await tx.select({ targetType: notes.targetType, targetId: notes.targetId }).from(notes).where(and(eq(notes.id, id), eq(notes.workspaceId, workspaceId), role === 'Viewer' ? ordinaryNote() : undefined)).limit(1);
         if (!note || !visible(note.targetType, note.targetId)) return Response.json({ error: 'The record was not found.' }, { status: 404 });
       }
       const changes = await tx.select({ id: recordChanges.id, actorEmail: users.email, changes: recordChanges.changes, changedAt: recordChanges.changedAt, version: recordChanges.version }).from(recordChanges).innerJoin(users, eq(recordChanges.actorId, users.id)).where(and(eq(recordChanges.workspaceId, workspaceId), eq(recordChanges.recordType, type), eq(recordChanges.recordId, id))).orderBy(recordChanges.id).limit(500);

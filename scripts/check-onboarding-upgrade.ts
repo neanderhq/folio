@@ -64,6 +64,7 @@ async function main(){
   const beforeVisibility=await snapshot();
   await migrate(drizzle(db),{migrationsFolder:'drizzle'});
   assert.deepEqual(await snapshot(),beforeVisibility);
+  assert.equal((await db.query('select count(*)::int n from crm_note_imports')).rows[0].n,0);
   assert.equal((await db.query("select count(*)::int n from tasks where archived_at is not null or archived_by is not null")).rows[0].n,0);
   for(const [table,expected] of [['companies',[created.companyId]],['people',[created.personId]],['deals',[created.dealId,reused.dealId]]] as const){
    const restricted=await db.query(`select id from ${table} where intake_restricted order by id`);
@@ -76,7 +77,7 @@ async function main(){
   const profile=(await db.query('select provider_uid,password_hash from crm_users where id=$1',[user])).rows[0];assert.equal(profile.provider_uid,uid);assert.equal(profile.password_hash,null);assert.deepEqual(await snapshot(),beforeVisibility);
   await db.query("update crm_users set provider_uid='already-bound-other-uid' where id=$1",[user]);assert.equal((await authPost(request({action:'session',idToken:token}))).status,409);await db.query('update crm_users set provider_uid=$1 where id=$2',[uid,user]);
   await migrate(drizzle(db),{migrationsFolder:'drizzle'});assert.deepEqual(await snapshot(),beforeVisibility);const reopened=await crmGet(request(undefined,cookie));assert.equal(reopened.status,200);const data=await reopened.json();assert.equal(data.companies[0].id,company);assert.equal(data.people[0].id,person);assert.equal(data.deals[0].valueCents,12345);assert.equal(data.tasks[0].assigneeId,user);assert.equal(data.tasks[0].cancelledAt,null);assert.equal(data.tasks[0].archivedAt,null);assert.equal(data.tasks[0].archivedBy,null);assert.equal(data.notes[0].body,'Historical context');
-  console.log('Historical migrations0–14 →19 preserve linked CRM, tasks, fields/zero, list/view and private mail ownership/bytes. Legacy session invalidated; unverified link denied; verified native UID binds once to same internal Admin; intake visibility backfill, repeat migration and record reopen pass.');
+  console.log('Historical migrations0–14 →20 preserve linked CRM, tasks, fields/zero, list/view and private mail ownership/bytes. Legacy session invalidated; unverified link denied; verified native UID binds once to same internal Admin; intake visibility backfill, repeat migration and record reopen pass.');
  }finally{if(uid)await tenantAuth().deleteUser(uid);await db.end();rmSync(dir,{recursive:true,force:true})}
 }
 void main().then(()=>process.exit(0),e=>{console.error(e);process.exit(1)});

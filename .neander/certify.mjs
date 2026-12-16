@@ -125,6 +125,128 @@ cookie = await verifiedSession(email, mailToken);
 const created = await (await request('/api/auth', 201, 'POST', { action: 'createWorkspace', name: workspaceName })).json();
 workspaceId = created.workspace.id;
 
+const noteHeader = 'targetType,targetId,sourceNoteId,body,sourceTimestamp';
+async function noteCsv(lines, action = 'preview', review, expected = 200) {
+  const form = new FormData();
+  form.set('type', 'notes');
+  form.set('action', action);
+  form.set('mapping', JSON.stringify(Object.fromEntries(noteHeader.split(',').map(field => [field, field]))));
+  form.set('file', new Blob([[noteHeader, ...lines].join('\n')], { type: 'text/csv' }), 'fictional-notes.csv');
+  if (review) form.set('review', review);
+  return (await request('/api/csv', expected, 'POST', form)).json();
+}
+
+async function verifyViewer(lines, review, ordinary, importedHistoryPath) {
+  // Give the colleague a separate verified account and mailbox on the disposable mail service.
+  const address = `folio-viewer-${run}@${email.split('@')[1]}`;
+  const credentials = { address, password: randomUUID() + 'aA1!' };
+  const inbox = await mail('/accounts', 201, { method: 'POST', body: credentials });
+  const { token } = await mail('/token', 200, { method: 'POST', body: credentials });
+  const adminCookie = cookie;
+  try {
+    const invitation = await (await request('/api/invitations', 201, 'POST', {
+      action: 'invite', email: address, role: 'Viewer',
+    })).json();
+    const invite = new URL(invitation.inviteUrl);
+    assert.equal(invite.origin, origin.origin);
+    const inviteToken = invite.searchParams.get('invite');
+    assert.ok(inviteToken, 'Viewer invitation has an acceptance token');
+    cookie = undefined;
+    cookie = await verifiedSession(address, token);
+    try {
+      await request('/api/crm', 404);
+      await request('/api/invitations', 200, 'POST', { action: 'accept', token: inviteToken });
+      const profile = await (await request('/api/auth', 200)).json();
+      assert.equal(profile.workspaces.find(item => item.id === workspaceId)?.role, 'Viewer');
+      await noteCsv(lines, 'preview', undefined, 403);
+      await noteCsv(lines, 'import', review, 403);
+      const { notes } = await (await request('/api/crm', 200)).json();
+      assert.deepEqual(notes, ordinary, 'Viewer still sees ordinary notes');
+      await request(importedHistoryPath, 404);
+      await request(`/api/records/history?type=note&id=${ordinary[0].id}`, 200);
+    } finally {
+      await request('/api/auth', 200, 'POST', { action: 'logout' });
+    }
+  } finally {
+    cookie = adminCookie;
+    await mail('/accounts/' + encodeURIComponent(inbox.id), 204, { token, method: 'DELETE' });
+  }
+}
+
+async function verifyNoteImport(company) {
+  const record = async body => (await request('/api/crm', 201, 'POST', body)).json();
+  const read = async () => (await (await request('/api/crm', 200)).json()).notes;
+  const contact = await record({ type: 'person', companyId: company.id, name: 'Fictional contact' });
+  const deal = await record({ type: 'deal', companyId: company.id, personId: contact.id, name: 'Fictional deal', owner: 'Fictional owner', stage: 'Lead', valueCents: 0 });
+  const archived = await record({ type: 'person', companyId: company.id, name: 'Fictional archived contact' });
+  await request('/api/records/lifecycle', 200, 'DELETE', { type: 'person', id: archived.id, version: archived.version });
+  await record({ type: 'note', targetType: 'person', targetId: contact.id, body: 'Current contact note' });
+  await record({ type: 'note', targetType: 'deal', targetId: deal.id, body: 'Current deal note' });
+  const homeWorkspace = workspaceId;
+  const other = await (await request('/api/auth', 201, 'POST', { action: 'createWorkspace', name: 'Fictional notes isolation ' + run })).json();
+  workspaceId = other.workspace.id;
+  let foreign;
+  try {
+    const otherCompany = await record({ type: 'company', name: 'Fictional other company' });
+    foreign = await record({ type: 'person', companyId: otherCompany.id, name: 'Fictional private contact' });
+  } finally {
+    workspaceId = homeWorkspace;
+  }
+
+  const lines = [
+    `person,${contact.id},contact-only,Old contact note,2019-01-01T00:00:00Z`,
+    `deal,${deal.id},deal-only,Old deal note,2019-01-01T00:00:00Z`,
+    `person,${contact.id},shared,Old shared note,2020-01-01T00:00:00Z`,
+    `deal,${deal.id},shared,Old shared note,2020-01-01T00:00:00Z`,
+    `person,${contact.id},shared,Old shared note,2020-01-01T00:00:00Z`,
+    `person,${archived.id},archived,Unwritable,`,
+    `person,${foreign.id},foreign,Unwritable,`,
+    'deal,2147483647,missing,Unwritable,',
+  ];
+  const before = await read();
+  const preview = await noteCsv(lines);
+  assert.deepEqual(preview.noteCounts, { created: 4, unchanged: 0, rejected: 4 }, 'Notes preview totals');
+  assert.match(preview.outcomes[4].message, /Repeated/, 'Duplicate mapping');
+  assert.match(preview.outcomes[5].message, /archived/, 'Archived target');
+  assert.equal(preview.outcomes[6].message, preview.outcomes[7].message, 'Foreign and missing targets are indistinguishable');
+  assert.equal(preview.outcomes[6].targetName, undefined, 'No foreign target name in preview');
+  assert.deepEqual(await read(), before, 'Notes preview writes nothing');
+  await noteCsv(['"incomplete'], 'preview', undefined, 400);
+  await noteCsv(lines, 'import', undefined, 409);
+  const imported = await noteCsv(lines, 'import', preview.review);
+  assert.deepEqual(imported.noteCounts, preview.noteCounts, 'Reconcile created and rejected rows');
+  assert.deepEqual(imported.byTarget[`person:${contact.id}`], { created: 2, unchanged: 0, rejected: 1 });
+  assert.deepEqual(imported.byTarget[`deal:${deal.id}`], { created: 2, unchanged: 0, rejected: 0 });
+  const saved = await read();
+  assert.equal(saved.length, before.length + 4, 'Only confirmed rows were added');
+  const timeline = (type, id) => saved.filter(note => note.targetType === type && note.targetId === id).map(note => note.body);
+  assert.deepEqual(timeline('person', contact.id), ['Old contact note', 'Old shared note', 'Current contact note'], 'Reloaded contact timeline');
+  assert.deepEqual(timeline('deal', deal.id), ['Old deal note', 'Old shared note', 'Current deal note'], 'Reloaded deal timeline');
+  const id = imported.outcomes[2].id;
+  const historyPath = `/api/records/history?type=note&id=${id}`;
+  const history = await (await request(historyPath, 200)).json();
+  assert.equal(history.changes[0].actorEmail, email, 'The current user owns the import audit entry');
+  assert.equal(history.changes[0].changes['Source timestamp'].to, '2020-01-01T00:00:00.000Z');
+  const retry = await noteCsv(lines, 'import', preview.review);
+  assert.deepEqual(retry.noteCounts, { created: 0, unchanged: 4, rejected: 4 }, 'Identical retry');
+  const changed = [`person,${contact.id},shared,Changed note,2020-01-01T00:00:00Z`];
+  const conflict = await noteCsv(changed);
+  assert.match(conflict.outcomes[0].message, /conflicting/, 'Changed content for a saved source ID is rejected');
+  assert.deepEqual((await noteCsv(changed, 'import', conflict.review)).noteCounts, { created: 0, unchanged: 0, rejected: 1 });
+  await noteCsv([...lines, '"incomplete'], 'import', preview.review, 400);
+  assert.deepEqual(await read(), saved, 'Retry, conflicts and malformed commits preserve the saved timeline');
+  await verifyViewer(lines, preview.review, before, historyPath);
+
+  workspaceId = other.workspace.id;
+  try {
+    await noteCsv(lines, 'import', preview.review, 409);
+    assert.equal((await read()).length, 0, 'No rows persisted across workspace boundaries');
+    await request(historyPath, 404);
+  } finally {
+    workspaceId = homeWorkspace;
+  }
+}
+
 let reference;
 try {
   const profile = await (await request('/api/auth', 200)).json();
@@ -146,6 +268,7 @@ try {
       && item.targetType === 'company' && item.targetId === company.id),
     'Read back the persisted note on the seeded company');
     reference = `note:${note.id}`;
+    await verifyNoteImport(company);
   } finally {
     await request('/api/crm', 200, 'DELETE', { type: 'note', id: note.id, version: note.version });
   }
@@ -243,4 +366,4 @@ try {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
 }
 
-await writeFile(process.argv[2], JSON.stringify({ database: { status: 'passed', reference }, auth: { status: 'passed', reference: 'native verified identity and Folio session' }, email: { status: 'passed', reference: 'received Folio verification HTML/plain and redeemed native code' } }));
+await writeFile(process.argv[2], JSON.stringify({ database: { status: 'passed', reference: `${reference}; Notes CSV preview, reconciliation, chronological timelines, retries, workspace isolation and Viewer read/write boundaries` }, auth: { status: 'passed', reference: 'native verified identities and Folio sessions for Admin and Viewer' }, email: { status: 'passed', reference: 'received Folio verification HTML/plain and redeemed native code' } }));

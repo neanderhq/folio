@@ -51,6 +51,14 @@ export const notes = pgTable('notes', {
   targetId: integer('target_id').notNull(), body: text('body').notNull(), version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('notes_target_idx').on(t.targetType, t.targetId)]);
+export const noteImports = pgTable('crm_note_imports', {
+  workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  sourceNoteId: varchar('source_note_id', { length: 200 }).notNull(),
+  targetType: varchar('target_type', { length: 20 }).notNull(),
+  targetId: integer('target_id').notNull(),
+  fingerprint: varchar('fingerprint', { length: 64 }).notNull(),
+  noteId: integer('note_id').references(() => notes.id, { onDelete: 'set null' }),
+}, t => [primaryKey({ name: 'crm_note_imports_pkey', columns: [t.workspaceId, t.sourceNoteId, t.targetType, t.targetId] }), index('crm_note_imports_note_idx').on(t.noteId)]);
 export const recordChanges = pgTable('record_changes', {
   id: serial('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id),
