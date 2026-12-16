@@ -108,7 +108,7 @@ export async function checkIntakeRecovery({ page, origin, company, person, user,
   console.log('Intake recovery passed: committed response dropped, dialog reopened, original submission replayed after reload, one reminder in My tasks, retry cleared after confirmation.');
 }
 
-export async function checkIntakeDraftSignOut({ page, origin, company, person, user }) {
+export async function checkIntakeDraftSignOut({ page, origin, company, person, user, simulateLoadingFailure = false }) {
   const navigation = page.getByRole('navigation', { name: 'Workspace', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Lead intake', exact: true });
   await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
@@ -134,7 +134,15 @@ export async function checkIntakeDraftSignOut({ page, origin, company, person, u
   await dialog.getByRole('button', { name: 'Retry intake', exact: true }).waitFor();
   const otherTab = await page.context().newPage();
   try {
+    if (simulateLoadingFailure) {
+      await otherTab.route(crmUrl, route => route.request().method() === 'GET'
+        ? route.fulfill({ status: 503, json: { error: 'Fictional workspace loading failure.' } })
+        : route.fallback());
+    }
     await otherTab.goto(new URL('/', origin).href);
+    if (simulateLoadingFailure) {
+      await otherTab.getByRole('alert').filter({ hasText: 'Fictional workspace loading failure.' }).waitFor();
+    }
     await otherTab.getByRole('button', { name: /, workspace settings$/ }).click();
     await otherTab.getByRole('dialog', { name: 'Workspace settings' }).getByRole('button', { name: 'Sign out', exact: true }).click();
     await otherTab.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();

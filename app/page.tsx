@@ -68,6 +68,10 @@ export default function Home(){
   setTask('');
   setDue('');
   setTaskAssignee('');
+  setWorkspaceName('');
+  setWorkspaceExamples(false);
+  setMemberEmail('');
+  setMemberRole('Member');
   setNotice('');
   setError('');
   setSaving(false);
@@ -227,14 +231,14 @@ export default function Home(){
  {createType==='deal'&&<form className="create" onSubmit={e=>void create(e,'deal')}><h2>Add deal</h2><div className="formgrid"><label className="field">Deal name<AppInput required maxLength={120} value={form.name} onChange={e=>fields('name',e.target.value)}/></label><label className="field">Company<select required value={form.companyId} onChange={e=>fields('companyId',e.target.value)}><option value="">Choose company</option>{data.companies.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label className="field">Person at company<select required value={form.personId} onChange={e=>fields('personId',e.target.value)}><option value="">Choose person</option>{data.people.filter(p=>String(p.companyId)===form.companyId).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label className="field">Stage<select value={form.stage} onChange={e=>fields('stage',e.target.value)}>{STAGES.map(s=><option key={s}>{s}</option>)}</select></label><label className="field">Currency<select value={form.currency} onChange={e=>fields('currency',e.target.value)}>{CURRENCIES.map(c=><option key={c}>{c}</option>)}</select></label>{form.stage==='Lost'&&<label className="field">Lost reason<AppInput required maxLength={500} value={form.lostReason} onChange={e=>fields('lostReason',e.target.value)}/></label>}<label className="field">Owner label<AppInput required maxLength={80} value={form.owner} onChange={e=>fields('owner',e.target.value)} placeholder="e.g. Sam"/></label><label className="field">Value in currency units<AppInput required type="number" min="0" max="21474836.47" step="0.01" value={form.value} onChange={e=>fields('value',e.target.value)}/></label></div><CreationFields type="deal" fields={fieldData.fields} values={customDraft} change={(id,value)=>setCustomDraft(old=>({...old,[id]:value}))}/><AppButton className="primary" disabled={saving||!canWrite||!data.people.length}>{saving?'Saving…':'Create deal'}</AppButton></form>}
  </Dialog>
  <Dialog open={workspaceReady&&csvOpen} onClose={()=>setCsvOpen(false)} title="Import / export CSV" wide><CsvSection key={`${workspaceId}-${section}`} type={section==='People'?'people':'companies'} workspaceId={workspaceId} canWrite={!!canWrite} onImported={load}/></Dialog>
- <Dialog open={workspaceReady&&settingsOpen} onClose={()=>setSettingsOpen(false)} title="Workspace settings">
+ <Dialog open={settingsOpen} onClose={()=>setSettingsOpen(false)} title="Workspace settings">
  {error&&<p className="alert" role="alert">{error}</p>}{notice&&<p className="success" role="status">{notice}</p>}
  <p className="muted">{account.user.email} · {activeWorkspace?.role}</p>
  <label className="field">Workspace<select value={workspaceId} onChange={e=>{setWorkspaceId(e.target.value);setTarget(null);setNotice('');setError('');setCreateType(null);setCsvOpen(false);const url=new URL(window.location.href);url.searchParams.set('workspace',e.target.value);url.searchParams.delete('list');url.searchParams.delete('recordType');url.searchParams.delete('recordId');window.history.replaceState(null,'',url)}}>{account.workspaces.map(w=><option key={w.id} value={w.id}>{w.name} · {w.role}</option>)}</select></label>
  <form className="settings-form" onSubmit={async e=>{e.preventDefault();if(await authAction('createWorkspace',{name:workspaceName,examples:workspaceExamples})){setNotice('Workspace created.');setTarget(null)}}}><h3>New workspace</h3><label className="field">Workspace name<AppInput required maxLength={120} value={workspaceName} onChange={e=>setWorkspaceName(e.target.value)}/></label><label className="entry-check"><input type="checkbox" checked={workspaceExamples} onChange={e=>setWorkspaceExamples(e.target.checked)}/> Include fictional examples in new workspace</label><AppButton className="primary">Create workspace</AppButton></form>
  {activeWorkspace?.role==='Admin'&&<form className="settings-form" onSubmit={async e=>{e.preventDefault();if(await authAction('setMember',{email:memberEmail,role:memberRole})){setNotice('Membership saved.');await load()}}}><h3>Change a member’s role</h3><p className="muted">This changes access for an existing workspace member. Keep at least one admin.</p><label className="field">Email<AppInput type="email" value={memberEmail} onChange={e=>setMemberEmail(e.target.value)} required/></label><label className="field">Role<select value={memberRole} onChange={e=>setMemberRole(e.target.value)}><option>Admin</option><option>Member</option><option>Viewer</option></select></label><AppButton className="primary">Save membership</AppButton></form>}
- {activeWorkspace?.role==='Admin'&&<InvitationsSection key={workspaceId} workspaceId={workspaceId} onChanged={load}/>}
- <div className="member-list">{members.map(member=><div className="detailrow" key={member.id}><span>{member.email}</span><span>{member.role}</span></div>)}</div>
+ {workspaceReady&&activeWorkspace?.role==='Admin'&&<InvitationsSection key={workspaceId} workspaceId={workspaceId} onChanged={load}/>}
+ {workspaceReady&&<div className="member-list">{members.map(member=><div className="detailrow" key={member.id}><span>{member.email}</span><span>{member.role}</span></div>)}</div>}
  <AttioButton onClick={async()=>{if(await authAction('logout',{}))setSettingsOpen(false)}}>Sign out</AttioButton>
  </Dialog>
  </WorkspaceShell>
