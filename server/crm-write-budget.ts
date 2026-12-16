@@ -10,7 +10,7 @@ export class CrmWriteBudgetError extends Error {
   }
 }
 
-export function checkCrmWriteBudget(workspaceId: string, now = performance.now()) {
+export function checkCrmWriteBudget(workspaceId: string, now = performance.now(), cost = 1) {
   // Windows are inserted in expiry order using the monotonic clock.
   for (const [key, window] of writeWindows) {
     if (window.expiresAt > now) break;
@@ -21,11 +21,11 @@ export function checkCrmWriteBudget(workspaceId: string, now = performance.now()
   const key = workspaceId.replaceAll('-', '').toLowerCase();
   const window = writeWindows.get(key);
   if (!window) {
-    writeWindows.set(key, { expiresAt: now + WRITE_WINDOW_MS, count: 1 });
+    writeWindows.set(key, { expiresAt: now + WRITE_WINDOW_MS, count: cost });
     return;
   }
-  if (window.count >= MAX_WRITES_PER_WINDOW) {
+  if (window.count + cost > MAX_WRITES_PER_WINDOW) {
     throw new CrmWriteBudgetError(Math.ceil((window.expiresAt - now) / 1000));
   }
-  window.count++;
+  window.count += cost;
 }

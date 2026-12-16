@@ -11,8 +11,8 @@ if (!process.env.DATABASE_URL) throw Error('Explicit disposable DATABASE_URL req
 type Account = { cookie: string; workspace: string; user: string; email: string };
 type Handler = (r: Request) => Promise<Response>;
 const origin = process.env.FOLIO_APP_URL || 'http://localhost';
-async function call(handler: Handler, actor?: Account, body?: object, method = body ? 'POST' : 'GET', workspace?: string) {
- const r = await handler(new Request(origin+'/api/test', { method, headers: { ...(body ? { origin, 'content-type': 'application/json' } : {}), ...(actor ? { cookie: actor.cookie, 'x-workspace-id': workspace || actor.workspace } : {}) }, body: body ? JSON.stringify(body) : undefined }));return { status: r.status, data: await r.json() };
+async function call(handler: Handler, actor?: Account, body?: object, method = body ? 'POST' : 'GET', workspace?: string, path = '/api/test') {
+ const r = await handler(new Request(origin+path, { method, headers: { ...(body ? { origin, 'content-type': 'application/json' } : {}), ...(actor ? { cookie: actor.cookie, 'x-workspace-id': workspace || actor.workspace } : {}) }, body: body ? JSON.stringify(body) : undefined }));return { status: r.status, data: await r.json() };
 }
 async function main() {
  await db.connect(); const accounts: Account[] = []; const tag = randomUUID();const trigger='followup_fault_'+Date.now();
@@ -67,6 +67,66 @@ async function main() {
   deal=(await call(crmPatch,admin,{type:'deal',id:deal.id,version:deal.version,stage:'Discovery'},'PATCH')).data;
   deal=(await call(crmPatch,admin,{type:'deal',id:deal.id,version:deal.version,stage:'Proposal'},'PATCH')).data;
   assert.equal((await call(ruleGet,admin)).data.history.length,3);
+  const createDeal = async (name: string, account = admin, companyId = company.id, personId = person.id) => {
+   const result = await call(crmPost, account, { type:'deal', name, companyId, personId, stage:'Lead', owner:'Fictional owner', valueCents:0 });
+   assert.equal(result.status, 201);
+   return { id: result.data.id as number, version: result.data.version as number };
+  };
+  const first = await createDeal('Batch first'), second = await createDeal('Batch second');
+  const stale = await createDeal('Batch stale'), invalid = await createDeal('Batch invalid'), unrelated = await createDeal('Batch unrelated');
+  const differentCompany = (await call(crmPost, outsider, { type:'company', name:'Separate workspace' })).data;
+  const differentPerson = (await call(crmPost, outsider, { type:'person', name:'Separate contact', companyId:differentCompany.id })).data;
+  const foreign = await createDeal('Separate deal', outsider, differentCompany.id, differentPerson.id);
+  assert.equal((await call(rulePost, admin, { ...input, name:'Lost follow-up', stage:'Lost' })).status, 200);
+  const batch = (actor: Account, body: object, workspace = actor.workspace) =>
+   call(crmPatch, actor, body, 'PATCH', workspace, '/api/crm?view=stage-batch');
+  const latest = (actor: Account) => call(crmGet, actor, undefined, 'GET', actor.workspace, '/api/crm?view=latest-stage-batch');
+  const records = [
+   { ...first, lostReason:'Out of scope' }, { ...second, lostReason:'No budget' },
+   { ...stale, lostReason:'Timing' }, { ...invalid, lostReason:' ' }, { ...foreign, lostReason:'Do not change' },
+  ];
+  const previewBody = { mode:'preview', stage:'Lost', records };
+  assert.equal((await batch(v, previewBody)).status, 403);
+  assert.equal((await batch(outsider, previewBody, admin.workspace)).status, 404);
+  assert.equal((await batch(m, { ...previewBody, records:[first, first] })).status, 400);
+  assert.equal((await batch(m, { ...previewBody, records:Array.from({ length:21 }, (_, i) => ({ id:i+1, version:1 })) })).status, 400);
+  const before = (await call(crmGet, m)).data;
+  const stageHistory = () => db.query('select deal_id, to_stage, lost_reason from deal_stage_events where workspace_id=$1 order by id', [admin.workspace]).then(result => result.rows);
+  const beforeHistory = await stageHistory();
+  const preview = await batch(m, previewBody);
+  assert.equal(preview.status, 200);
+  assert.deepEqual(preview.data.results.map((result:{ status:string })=>result.status), ['eligible','eligible','eligible','blocked','blocked']);
+  assert.match(preview.data.results[3].message, /Lost reason/);
+  assert.equal(preview.data.results[4].name, undefined);
+  assert.deepEqual((await call(crmGet, m)).data, before);
+  assert.deepEqual(await stageHistory(), beforeHistory);
+  assert.equal((await latest(m)).data.receipt, null);
+  assert.equal((await call(crmPatch, admin, { type:'deal', ...stale, owner:'New owner' }, 'PATCH')).status, 200);
+
+  const confirmBody = { ...previewBody, mode:'confirm', batchId:randomUUID(),
+   records: records.map((record, i) => ({ ...record, approved: i < 3 })) };
+  assert.equal((await batch(v, confirmBody)).status, 403);
+  const [confirmed, replayed] = await Promise.all([batch(m, confirmBody), batch(m, confirmBody)]);
+  assert.equal(confirmed.status, 200);
+  assert.equal(replayed.status, 200);
+  assert.deepEqual(replayed.data, confirmed.data);
+  assert.deepEqual(confirmed.data.results.map((result:{ status:string })=>result.status), ['moved','moved','blocked','blocked','blocked']);
+  assert.match(confirmed.data.results[2].message, /changed since/);
+  assert.match(confirmed.data.results[3].message, /Lost reason/);
+  assert.deepEqual((await latest(m)).data.receipt, confirmed.data);
+  assert.equal((await latest(admin)).data.receipt, null);
+  assert.equal((await latest(v)).status, 403);
+  assert.equal((await batch(m, {...confirmBody, stage:'Won'})).status, 409);
+  assert.deepEqual((await stageHistory()).slice(beforeHistory.length), [
+   { deal_id:first.id, to_stage:'Lost', lost_reason:'Out of scope' },
+   { deal_id:second.id, to_stage:'Lost', lost_reason:'No budget' },
+  ]);
+  const after = (await call(crmGet, m)).data;
+  for (const row of [stale, invalid, unrelated]) assert.equal(after.deals.find((d:{id:number})=>d.id===row.id).stage, 'Lead');
+  assert.equal((await call(crmGet, outsider)).data.deals.find((d:{id:number})=>d.id===foreign.id).stage, 'Lead');
+  for (const row of [first, second]) {
+   assert.equal(after.tasks.filter((task:{title:string;targetId:number})=>task.title===input.title&&task.targetId===row.id).length, 1);
+  }
   assert.equal(dueDate(new Date('2026-03-08T04:30:00Z'),'America/New_York',1),'2026-03-08');assert.equal(dueDate(new Date('2026-03-08T04:30:00Z'),'Asia/Kolkata',1),'2026-03-09');
   console.log('Follow-ups passed: persisted rule/task/history, roles/isolation, fixed identity, timezone/DST, no-op/replay/re-entry, notices, stale rule, downgraded assignee, actual task-failure atomic rollback/recovery and disable.');
  } finally {

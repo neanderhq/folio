@@ -1,4 +1,5 @@
 import type { ListViewConfig } from '../shared/lists';
+import type { BatchStageReceipt } from '../shared/crm';
 import { pgTable, serial, varchar, text, integer, timestamp, date, boolean, index, uuid, primaryKey, jsonb, uniqueIndex } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('crm_users', { id: uuid('id').defaultRandom().primaryKey(), email: varchar('email', { length: 254 }).notNull().unique(), passwordHash: text('password_hash'), providerUid: varchar('provider_uid', {length:128}).unique(), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull() });
@@ -187,3 +188,15 @@ export const accountEmailLimits = pgTable('crm_account_email_limits', {
  windowStartedAt: timestamp('window_started_at',{withTimezone:true}).notNull().defaultNow(),
  attempts: integer('attempts').notNull().default(1),
 });
+
+export const dealStageBatches = pgTable('crm_deal_stage_batches', {
+  id: serial('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  actorId: uuid('actor_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  batchId: uuid('batch_id').notNull(),
+  requestHash: varchar('request_hash', { length: 64 }).notNull(),
+  receipt: jsonb('receipt').$type<BatchStageReceipt>().notNull(),
+}, t => [
+  uniqueIndex('crm_deal_stage_batch_unique').on(t.workspaceId, t.actorId, t.batchId),
+  index('crm_deal_stage_batch_latest').on(t.workspaceId, t.actorId, t.id),
+]);

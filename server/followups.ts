@@ -18,8 +18,9 @@ export function ruleInput(b: Record<string, unknown>) {
   try { new Intl.DateTimeFormat('en', { timeZone }).format(); } catch { throw new AccessError('Choose a valid IANA timezone.', 400); }
   return { name, title, timeZone, stage: b.stage as string, offsetDays: b.offsetDays as number, enabled: b.enabled, assigneeId: b.assigneeId };
 }
-export async function writableAssignee(tx: Tx, workspaceId: string, userId: string) {
-  const [m] = await tx.select().from(memberships).where(and(eq(memberships.workspaceId, workspaceId), eq(memberships.userId, userId))).for('share').limit(1);
+export async function writableAssignee(tx: Tx, workspaceId: string, userId: string, lock = true) {
+  const query = tx.select().from(memberships).where(and(eq(memberships.workspaceId, workspaceId), eq(memberships.userId, userId))).limit(1);
+  const [m] = await (lock ? query.for('share') : query);
   if (!m || !['Admin', 'Member'].includes(m.role)) throw new AccessError('Follow-up assignee must be a current Admin or Member. Ask an Admin to correct the rule, then retry the stage change.', 409);
 }
 export function dueDate(now: Date, timeZone: string, offsetDays: number) {
@@ -27,13 +28,20 @@ export function dueDate(now: Date, timeZone: string, offsetDays: number) {
   const get = (type: string) => Number(parts.find(p => p.type === type)!.value);
   return new Date(Date.UTC(get('year'), get('month') - 1, get('day') + offsetDays)).toISOString().slice(0, 10);
 }
-export async function runFollowups(tx: Tx, workspaceId: string, actorId: string, dealId: number, stage: string, stageEventId: number, now: Date) {
+async function checkFollowups(tx: Tx, workspaceId: string, stage: string, moves: number, lock: boolean) {
   const rules = await tx.select().from(followupRules).where(and(eq(followupRules.workspaceId, workspaceId), eq(followupRules.stage, stage), eq(followupRules.enabled, true))).orderBy(followupRules.id);
-  if (!rules.length) return;
+  if (!rules.length) return rules;
   const [{ count }] = await tx.select({ count: sql<number>`count(*)::int` }).from(tasks).where(eq(tasks.workspaceId, workspaceId));
-  if (count + rules.length > 500) throw new AccessError('Stage not saved: follow-ups would exceed the 500-task limit. Remove completed tasks or disable a rule, then retry.', 409);
+  if (count + moves * rules.length > 500) throw new AccessError('Stage not saved: follow-ups would exceed the 500-task limit. Remove completed tasks or disable a rule, then retry.', 409);
+  for (const rule of rules) await writableAssignee(tx, workspaceId, rule.assigneeId, lock);
+  return rules;
+}
+export const previewFollowups = (tx: Tx, workspaceId: string, stage: string, moves: number) =>
+  checkFollowups(tx, workspaceId, stage, moves, false);
+
+export async function runFollowups(tx: Tx, workspaceId: string, actorId: string, dealId: number, stage: string, stageEventId: number, now: Date) {
+  const rules = await checkFollowups(tx, workspaceId, stage, 1, true);
   for (const rule of rules) {
-    await writableAssignee(tx, workspaceId, rule.assigneeId);
     const date = dueDate(now, rule.timeZone, rule.offsetDays);
     const [task] = await tx.insert(tasks).values({ workspaceId, targetType: 'deal', targetId: dealId, title: rule.title, assigneeId: rule.assigneeId, dueDate: date }).returning();
     await tx.insert(followupExecutions).values({ workspaceId, ruleId: rule.id, ruleVersion: rule.version, stageEventId, dealId, taskId: task.id, snapshot: { name: rule.name, title: rule.title, assigneeId: rule.assigneeId, dueDate: date, timeZone: rule.timeZone } });

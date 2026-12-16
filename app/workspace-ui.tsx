@@ -1,10 +1,11 @@
 'use client';
-import { AppButton } from "./controls";
+import { AppButton, AppInput } from "./controls";
+import { Checkbox } from '@/components/ui/checkbox';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AttioButton, AttioNavItem, AttioSidebar, AttioHeader, AttioSearch } from '../src/neander-design-pack/attio/2.0.0/AttioBlocks';
 import { AttioCollectionToolbar, AttioDataTable, AttioFilterToolbar, type AttioColumn } from '../src/neander-design-pack/attio/2.0.0/AttioCrmBlocks';
 import { Icon, type IconName } from '../src/neander-design-pack/attio/2.0.0/AttioIcon';
-import { STAGES } from '../shared/crm';
+import { STAGES, MAX_BATCH_DEALS, type BatchStageReceipt, type BatchStageResult } from '../shared/crm';
 import { selectRecords, type ViewRecord } from '../shared/record-views';
 import type { Task } from './productivity-section';
 
@@ -56,10 +57,27 @@ export function WorkspaceShell({section,workspace,email,role,unreadCount,navigat
 
 type Company={id:number;name:string;description:string|null;domain:string|null};
 type Person={id:number;name:string;email:string|null;companyId:number};
-type Deal={id:number;name:string;companyId:number;personId:number;stage:string;owner:string;valueCents:number;currency:string};
+type Deal={id:number;version:number;name:string;companyId:number;personId:number;stage:string;owner:string;valueCents:number;currency:string};
 const formatMoney=(value:number,currency:string)=>new Intl.NumberFormat('en-US',{style:'currency',currency}).format(value/100);
-export function RecordCollection({section,companies,people,deals,canWrite,saving,stageDrafts,moveDeal,open,onCreate,onCsv}:{section:'Companies'|'People'|'Deals';companies:Company[];people:Person[];deals:Deal[];canWrite:boolean;saving:boolean;stageDrafts:Record<number,string>;moveDeal:(id:number,stage:string)=>Promise<void>;open:(type:RecordType,id:number)=>void;onCreate:()=>void;onCsv:()=>void}){
+export function RecordCollection({section,companies,people,deals,workspaceId,onChanged,canWrite,saving,stageDrafts,moveDeal,open,onCreate,onCsv}:{workspaceId:string;onChanged:()=>Promise<void>;section:'Companies'|'People'|'Deals';companies:Company[];people:Person[];deals:Deal[];canWrite:boolean;saving:boolean;stageDrafts:Record<number,string>;moveDeal:(id:number,stage:string)=>Promise<void>;open:(type:RecordType,id:number)=>void;onCreate:()=>void;onCsv:()=>void}){
  const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[filterOpen,setFilterOpen]=useState(false),[sort,setSort]=useState<{key:keyof ViewRecord;direction:1|-1}>({key:'name',direction:1}),[view,setView]=useState(section==='Deals'?'Board':'Table');
+ const [selection,setSelection]=useState<string[]>([]);
+ const [batchDeals,setBatchDeals]=useState<Deal[]>([]);
+ const [receipt,setReceipt]=useState<BatchStageReceipt | null>(null);
+ const [showReceipt,setShowReceipt]=useState(false);
+ const canBatch=section==='Deals'&&canWrite;
+ useEffect(()=>{
+  if (!canBatch) return;
+  const controller=new AbortController();
+  void fetch('/api/crm?view=latest-stage-batch', {
+   headers: {'x-workspace-id':workspaceId}, signal:controller.signal, cache:'no-store',
+  }).then(async response=>{
+   if (!response.ok) return;
+   const data=await response.json() as {receipt:BatchStageReceipt | null};
+   if (!controller.signal.aborted) setReceipt(current=>current ?? data.receipt);
+  }).catch(()=>{});
+  return ()=>controller.abort();
+ },[canBatch,workspaceId]);
  const type=section==='Companies'?'company':section==='People'?'person':'deal';
  const rows=useMemo(()=>{
   const blank={company:'',email:'',domain:'',description:'',stage:'',owner:'',value:0,currency:'USD',people:0,deals:0};
@@ -68,17 +86,116 @@ export function RecordCollection({section,companies,people,deals,canWrite,saving
   return deals.map(d=>({...blank,id:String(d.id),name:d.name,company:companies.find(c=>c.id===d.companyId)?.name||'',person:people.find(p=>p.id===d.personId)?.name||'',stage:d.stage,owner:d.owner,value:d.valueCents,currency:d.currency}));
  },[section,companies,people,deals]);
  const visible=useMemo(()=>selectRecords(rows,{query,filter,sort:sort.key,direction:sort.direction}),[rows,query,filter,sort]);
- const nameColumn:AttioColumn<ViewRecord>={key:'name',label:section==='People'?'Name':section==='Companies'?'Company':'Deal',icon:section==='People'?'people':section==='Companies'?'company':'folder',sortable:true,width:320,render:(_,r)=><AppButton className="record-name" onClick={()=>open(type,Number(r.id))}><Avatar name={r.name}/><strong>{r.name}</strong></AppButton>};
+ const selectDeals=canBatch&&view==='Table';
+ const selected=visible.filter(row=>selection.includes(row.id));
+ const selectedIds=selected.map(row=>row.id);
+ const pickFilter=(value:string)=>{setFilter(value);setSelection([])};
+ const changeView=(value:string)=>{setView(value);setSelection([])};
+ const toggleDeal=(id:string,checked:boolean)=>setSelection(current=>checked
+  ? [...current.filter(value=>selectedIds.includes(value)),id].slice(0,MAX_BATCH_DEALS)
+  : current.filter(value=>value!==id));
+ const nameColumn:AttioColumn<ViewRecord>={key:'name',label:section==='People'?'Name':section==='Companies'?'Company':'Deal',icon:section==='People'?'people':section==='Companies'?'company':'folder',sortable:true,width:320,render:(_,r)=><span className="batch-deal-name">
+  {selectDeals&&<Checkbox aria-label={`Select ${r.name}`} checked={selectedIds.includes(r.id)}
+   disabled={saving||(!selectedIds.includes(r.id)&&selectedIds.length>=MAX_BATCH_DEALS)}
+   onCheckedChange={checked=>toggleDeal(r.id,checked===true)}/>}
+  <AppButton className="record-name" onClick={()=>open(type,Number(r.id))}><Avatar name={r.name}/><strong>{r.name}</strong></AppButton>
+ </span>};
  const columns:AttioColumn<ViewRecord>[]=section==='Companies'?[nameColumn,{key:'domain',label:'Domains',icon:'globe',sortable:true,render:(_,r)=>r.domain||<span className="faint">—</span>},{key:'description',label:'Description',icon:'note',sortable:true},{key:'people',label:'People',icon:'people',sortable:true},{key:'deals',label:'Deals',icon:'folder',sortable:true}]:section==='People'?[nameColumn,{key:'email',label:'Email addresses',icon:'mail',sortable:true},{key:'company',label:'Company',icon:'company',sortable:true}]:[nameColumn,{key:'stage',label:'Stage',icon:'activity',sortable:true,render:(_,r)=><div className="table-stage"><select className="stage-select" aria-label={`Stage for ${r.name}`} disabled={saving||!canWrite} value={stageDrafts[Number(r.id)]??r.stage} onChange={e=>void moveDeal(Number(r.id),e.target.value)}>{STAGES.map(s=><option key={s}>{s}</option>)}</select>{stageDrafts[Number(r.id)]&&<AppButton className="textlink" disabled={saving} onClick={()=>void moveDeal(Number(r.id),stageDrafts[Number(r.id)])}>Retry stage</AppButton>}</div>},{key:'company',label:'Company',icon:'company',sortable:true},{key:'owner',label:'Owner',icon:'people',sortable:true},{key:'value',label:'Value',sortable:false,render:(_,r)=>formatMoney(r.value,r.currency)}];
  const filterOptions=section==='Deals'?STAGES.map(s=>({value:`stage:${s}`,label:s})):section==='People'?[{value:'has-email',label:'Email is set'},{value:'no-email',label:'Email is empty'}]:[{value:'has-domain',label:'Domain is set'},{value:'no-domain',label:'Domain is empty'}];
- return <section className="records-collection"><AttioCollectionToolbar view={view} views={section==='Deals'?['Board','Table']:['Table']} onViewChange={setView} secondaryAction={section!=='Deals'?<AttioButton className="folio-labelled-action" leadingIcon="download" onClick={onCsv}>Import / export</AttioButton>:undefined} primaryAction={canWrite?<AttioButton className="folio-labelled-action" variant="primary" leadingIcon="plus" onClick={onCreate}>New {type}</AttioButton>:undefined}/>
- <AttioFilterToolbar sortLabel={sort.key==='name'?(sort.direction===1?'Name A–Z':'Name Z–A'):String(sort.key)} sortOptions={['Name A–Z','Name Z–A']} onSortChange={label=>setSort({key:'name',direction:label==='Name A–Z'?1:-1})} onFilter={()=>setFilterOpen(true)} filterActive={filter!=='all'} trailingAction={<AttioSearch aria-label={`Search ${section.toLowerCase()}`} placeholder={`Search ${section.toLowerCase()}…`} value={query} onChange={e=>setQuery(e.target.value)}/>}/>
- {filter!=='all'&&<div className="active-filters"><span>{filterOptions.find(o=>o.value===filter)?.label}</span><AttioButton variant="ghost" leadingIcon="close" aria-label="Clear filter" onClick={()=>setFilter('all')}/></div>}
+ return <section className="records-collection"><AttioCollectionToolbar view={view} views={section==='Deals'?['Board','Table']:['Table']} onViewChange={changeView} secondaryAction={section!=='Deals'?<AttioButton className="folio-labelled-action" leadingIcon="download" onClick={onCsv}>Import / export</AttioButton>:undefined} primaryAction={canWrite?<AttioButton className="folio-labelled-action" variant="primary" leadingIcon="plus" onClick={onCreate}>New {type}</AttioButton>:undefined}/>
+ <AttioFilterToolbar sortLabel={sort.key==='name'?(sort.direction===1?'Name A–Z':'Name Z–A'):String(sort.key)} sortOptions={['Name A–Z','Name Z–A']} onSortChange={label=>setSort({key:'name',direction:label==='Name A–Z'?1:-1})} onFilter={()=>setFilterOpen(true)} filterActive={filter!=='all'} trailingAction={<AttioSearch aria-label={`Search ${section.toLowerCase()}`} placeholder={`Search ${section.toLowerCase()}…`} value={query} onChange={e=>{setQuery(e.target.value);setSelection([])}}/>}/>
+ {filter!=='all'&&<div className="active-filters"><span>{filterOptions.find(o=>o.value===filter)?.label}</span><AttioButton variant="ghost" leadingIcon="close" aria-label="Clear filter" onClick={()=>pickFilter('all')}/></div>}
+ {(selectDeals || (canBatch&&receipt))&&<div className="batch-stage-toolbar">
+  {selectDeals&&<><span aria-live="polite">{selected.length} of {MAX_BATCH_DEALS} deals selected</span>
+   <AppButton disabled={!selected.length||saving} onClick={()=>setBatchDeals(selected.flatMap(row=>{
+    const deal=deals.find(item=>item.id===Number(row.id));
+    return deal ? [deal] : [];
+   }))}>Move selected deals</AppButton>
+   {selected.length>0&&<AppButton onClick={()=>setSelection([])}>Clear selection</AppButton>}</>}
+  {canBatch&&receipt&&<AppButton onClick={()=>setShowReceipt(true)}>Latest stage move results</AppButton>}
+ </div>}
  {view==='Board'?<div className="board">{STAGES.filter(s=>filter==='all'||filter===`stage:${s}`).map(stage=><section className="column" key={stage}><header><h2><span className={`stage-dot stage-${stage.toLowerCase()}`}/>{stage}</h2><span>{visible.filter(d=>d.stage===stage).length}</span></header>{visible.filter(d=>d.stage===stage).map(d=><article className="dealcard" key={d.id}><AppButton className="cardopen" onClick={()=>open('deal',Number(d.id))}><Avatar name={d.name}/><strong>{d.name}</strong></AppButton><p className="muted">{d.company}</p><div className="cardfoot"><strong>{formatMoney(d.value,d.currency)}</strong><small>{d.owner}</small></div><label className="cardstage">Stage<select aria-label={`Stage for ${d.name}`} disabled={saving||!canWrite} value={stageDrafts[Number(d.id)]??d.stage} onChange={e=>void moveDeal(Number(d.id),e.target.value)}>{STAGES.map(s=><option key={s}>{s}</option>)}</select></label>{stageDrafts[Number(d.id)]&&<AttioButton disabled={saving} onClick={()=>void moveDeal(Number(d.id),stageDrafts[Number(d.id)])}>Retry stage</AttioButton>}</article>)}{!visible.some(d=>d.stage===stage)&&<p className="columnempty">No deals</p>}</section>)}</div>:<AttioDataTable columns={columns} rows={visible} selectable={false} sort={sort} onSortChange={setSort}/>}
  {!visible.length&&view!=='Board'&&<div className="collection-empty"><Icon name={type==='company'?'company':type==='person'?'people':'folder'} size={28}/><h2>{query||filter!=='all'?'No matching records':`Your ${section.toLowerCase()} start here`}</h2><p>{query||filter!=='all'?'Try another search or clear your filter.':`Create a ${type} to start building your workspace.`}</p>{canWrite&&!query&&filter==='all'&&<AttioButton leadingIcon="plus" onClick={onCreate}>New {type}</AttioButton>}</div>}
  <div className="table-footer">{visible.length} {visible.length===1?'record':'records'}<span>Loaded workspace records · up to 500 per type</span></div>
- <Dialog open={filterOpen} onClose={()=>setFilterOpen(false)} title={`Filter ${section.toLowerCase()}`}><label className="field">{section==='Deals'?'Pipeline stage':'Attribute'}<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All records</option>{filterOptions.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label><AttioButton variant="primary" onClick={()=>setFilterOpen(false)}>Apply filter</AttioButton></Dialog>
+ <Dialog open={filterOpen} onClose={()=>setFilterOpen(false)} title={`Filter ${section.toLowerCase()}`}><label className="field">{section==='Deals'?'Pipeline stage':'Attribute'}<select value={filter} onChange={e=>pickFilter(e.target.value)}><option value="all">All records</option>{filterOptions.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label><AttioButton variant="primary" onClick={()=>setFilterOpen(false)}>Apply filter</AttioButton></Dialog>
+ {canBatch&&batchDeals.length>0&&<BatchStageDialog deals={batchDeals} workspaceId={workspaceId} onClose={()=>setBatchDeals([])}
+  onConfirmed={result=>{setReceipt(result);setSelection([]);setBatchDeals([]);setShowReceipt(true);void onChanged()}}/>}
+ {canBatch&&receipt&&<Dialog open={showReceipt} onClose={()=>setShowReceipt(false)} title="Latest stage move results" wide>
+  <p>{receipt.results.filter(result=>result.status==='moved').length} of {receipt.results.length} deals moved to {receipt.stage}.</p>
+  <BatchStageResults results={receipt.results}/>
+ </Dialog>}
  </section>;
+}
+
+function BatchStageResults({results}:{results:BatchStageResult[]}) {
+ return <ul className="batch-stage-results">{results.map(result=><li key={result.id}>
+  <strong>{result.name ?? `Deal ${result.id}`}</strong>
+  <span>{result.fromStage&&`${result.fromStage} · `}
+   {'message' in result ? result.message : result.status==='eligible' ? 'Ready to move' : 'Moved'}</span>
+ </li>)}</ul>;
+}
+
+function BatchStageDialog({deals,workspaceId,onClose,onConfirmed}:{
+ deals:Deal[];workspaceId:string;onClose:()=>void;onConfirmed:(receipt:BatchStageReceipt)=>void;
+}) {
+ const [destination,setDestination]=useState('');
+ const [reasons,setReasons]=useState<Record<number,string>>({});
+ const [preview,setPreview]=useState<BatchStageResult[] | null>(null);
+ const [confirmationId,setConfirmationId]=useState<string | null>(null);
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const inFlight=useRef(false);
+ const eligible=preview?.filter(result=>result.status==='eligible').length ?? 0;
+
+ async function submit(mode:'preview'|'confirm') {
+  if (inFlight.current || !destination || (mode==='confirm'&&!eligible)) return;
+  inFlight.current=true;
+  setBusy(true);
+  setError('');
+  try {
+   const batchId=mode==='confirm' ? (confirmationId ?? crypto.randomUUID()) : undefined;
+   if (batchId) setConfirmationId(batchId);
+   const records=deals.map(deal=>({
+    id:deal.id,version:deal.version,
+    lostReason:destination==='Lost' ? (reasons[deal.id] ?? (deal.stage==='Lost' ? undefined : '')) : undefined,
+    approved:mode==='confirm' ? preview?.some(result=>result.id===deal.id&&result.status==='eligible') : undefined,
+   }));
+   const response=await fetch('/api/crm?view=stage-batch',{
+    method:'PATCH',headers:{'x-workspace-id':workspaceId,'Content-Type':'application/json'},
+    body:JSON.stringify({mode,stage:destination,records,batchId}),
+   });
+   const data=await response.json();
+   if (!response.ok) throw new Error(data.error||'The stage move request failed.');
+   if (mode==='preview') setPreview(data.results);
+   else onConfirmed(data);
+  } catch (error) {
+   setError(error instanceof Error ? error.message : 'The stage move request failed.');
+  } finally {
+   inFlight.current=false;
+   setBusy(false);
+  }
+ }
+
+ return <Dialog open onClose={()=>{if(!inFlight.current)onClose()}} title="Move selected deals" wide>
+  <div className="batch-stage-form" aria-busy={busy}>
+   <label className="field">Destination stage<select value={destination} disabled={busy||!!confirmationId}
+    onChange={event=>{setDestination(event.target.value);setPreview(null);setError('')}}>
+    <option value="">Choose a stage</option>{STAGES.map(stage=><option key={stage}>{stage}</option>)}
+   </select></label>
+   {destination==='Lost'&&deals.filter(deal=>deal.stage!=='Lost').map(deal=><label key={deal.id} className="field">
+    Lost reason for {deal.name}<AppInput maxLength={500} value={reasons[deal.id]??''} disabled={busy||!!confirmationId}
+     onChange={event=>{setReasons({...reasons,[deal.id]:event.target.value});setPreview(null);setError('')}}/>
+   </label>)}
+   {preview&&<><p role="status">{eligible} of {preview.length} deals ready to move to {destination}.</p>
+    <BatchStageResults results={preview}/></>}
+   {error&&<p role="alert" className="alert">{error}</p>}
+   <div className="batch-stage-actions">
+    {!confirmationId&&<AppButton disabled={!destination||busy} onClick={()=>void submit('preview')}>Preview stage move</AppButton>}
+    {preview&&<AppButton className="primary" disabled={!eligible||busy} onClick={()=>void submit('confirm')}>
+     {confirmationId ? 'Retry confirmation' : 'Confirm stage move'}
+    </AppButton>}
+   </div>
+  </div>
+ </Dialog>;
 }
 
 export function HomeView({email,tasks,userId,recordName,openRecord,navigate,canWrite,create}:{email:string;tasks:Task[];userId:string;recordName:(type:string,id:number)=>string|undefined;openRecord:(type:RecordType,id:number)=>void;navigate:(section:Section)=>void;canWrite:boolean;create:(type:RecordType)=>void}){

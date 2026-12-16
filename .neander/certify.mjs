@@ -100,6 +100,66 @@ try {
   } finally {
     await request('/api/crm', 200, 'DELETE', { type: 'note', id: note.id, version: note.version });
   }
+
+  const person = await (await request('/api/crm', 201, 'POST', {
+    type: 'person', name: 'Fictional certification contact', companyId: company.id,
+  })).json();
+  const createDeal = async name => {
+    const { id, version } = await (await request('/api/crm', 201, 'POST', {
+      type: 'deal', name, companyId: company.id, personId: person.id,
+      owner: 'Fictional owner', stage: 'Lead', valueCents: 0,
+    })).json();
+    return { id, version };
+  };
+  const first = await createDeal('Certification batch first');
+  const second = await createDeal('Certification batch second');
+  const stale = await createDeal('Certification batch stale');
+  const invalid = await createDeal('Certification batch invalid');
+  const unrelated = await createDeal('Certification unrelated');
+  const taskTitle = 'Fictional certification follow-up';
+  await request('/api/followups', 200, 'POST', {
+    name: 'Certification Lost follow-up', stage: 'Lost', title: taskTitle,
+    assigneeId: profile.user.id, offsetDays: 1, timeZone: 'UTC', enabled: true,
+  });
+  const getCrm = async () => (await request('/api/crm', 200)).json();
+  const getHistory = async deal => (await (await request('/api/deals/history?dealId=' + deal.id, 200)).json()).events;
+  const batch = async values => (await request('/api/crm?view=stage-batch', 200, 'PATCH', values)).json();
+  const getReceipt = async () => (await (await request('/api/crm?view=latest-stage-batch', 200)).json()).receipt;
+  const records = [
+    { ...first, lostReason: 'Project cancelled' }, { ...second, lostReason: 'No budget' },
+    { ...stale, lostReason: 'Timing' }, { ...invalid, lostReason: ' ' },
+  ];
+  const before = await getCrm();
+  const beforeHistory = await Promise.all(records.map(getHistory));
+  const preview = await batch({ mode: 'preview', stage: 'Lost', records });
+  assert.deepEqual(preview.results.map(row => row.status), ['eligible', 'eligible', 'eligible', 'blocked']);
+  assert.match(preview.results[3].message, /Lost reason/);
+  assert.deepEqual(await getCrm(), before, 'Preview leaves deal versions, stages and tasks unchanged');
+  assert.deepEqual(await Promise.all(records.map(getHistory)), beforeHistory, 'Preview leaves stage history unchanged');
+  assert.equal(await getReceipt(), null, 'Preview creates no confirmation receipt');
+  await request('/api/crm', 200, 'PATCH', { type: 'deal', ...stale, owner: 'Updated after preview' });
+
+  const confirmation = {
+    mode: 'confirm', stage: 'Lost', batchId: randomUUID(),
+    records: records.map((row, i) => ({ ...row, approved: preview.results[i].status === 'eligible' })),
+  };
+  const receipt = await batch(confirmation);
+  assert.deepEqual(receipt.results.map(row => row.status), ['moved', 'moved', 'blocked', 'blocked']);
+  assert.match(receipt.results[2].message, /changed since/);
+  assert.match(receipt.results[3].message, /Lost reason/);
+  assert.deepEqual(await batch(confirmation), receipt, 'Retry returns the original outcomes');
+  assert.deepEqual(await getReceipt(), receipt, 'An independent read returns the saved results');
+  const after = await getCrm();
+  for (const deal of [stale, invalid, unrelated]) assert.equal(after.deals.find(row => row.id === deal.id).stage, 'Lead');
+  for (const [i, deal] of [first, second].entries()) {
+    assert.equal(after.deals.find(row => row.id === deal.id).lostReason, records[i].lostReason);
+    const history = await getHistory(deal);
+    assert.equal(history.length, beforeHistory[i].length + 1);
+    assert.equal(history.at(-1).toStage, 'Lost');
+    assert.equal(after.tasks.filter(task => task.targetId === deal.id && task.title === taskTitle).length, 1);
+  }
+  assert.deepEqual(await Promise.all([stale, invalid].map(getHistory)), beforeHistory.slice(2));
+  reference += `; stage batch:${receipt.batchId} (read-only preview, two moves, stale version, invalid Lost reason, saved outcomes, one event and follow-up per move)`;
 } finally {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
 }
