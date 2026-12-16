@@ -32,7 +32,7 @@ const initial={name:'',description:'',domain:'',email:'',companyId:'',personId:'
 export default function Home(){
  const [account,setAccount]=useState<{user:{id:string;email:string};workspaces:{id:string;name:string;role:string}[]}|null|undefined>(undefined),[workspaceId,setWorkspaceId]=useState(''),[workspaceName,setWorkspaceName]=useState(''),[workspaceExamples,setWorkspaceExamples]=useState(false),[memberEmail,setMemberEmail]=useState(''),[memberRole,setMemberRole]=useState('Member');
  const [data,setData]=useState<Data>(empty),[loading,setLoading]=useState(true),[error,setError]=useState(''),[notice,setNotice]=useState(''),[saving,setSaving]=useState(false);
- const [loadedWorkspaceId,setLoadedWorkspaceId]=useState('');
+ const [loadedScope, setLoadedScope] = useState('');
  const [inviteToken,setInviteToken]=useState('');
  useEffect(()=>{setInviteToken(new URLSearchParams(window.location.search).get('invite')||'')},[]);
  const currentWorkspaceId=useRef(workspaceId);
@@ -42,6 +42,10 @@ export default function Home(){
  const [fieldData,setFieldData]=useState<FieldData>(emptyFieldData),[customDraft,setCustomDraft]=useState<Record<string,string|boolean>>({});
  const [intakeOpen,setIntakeOpen]=useState(false);
  const accountId = account?.user.id;
+ const workspaceScope = accountId && workspaceId ? `${accountId}/${workspaceId}` : '';
+ const workspaceReady = Boolean(workspaceScope && loadedScope === workspaceScope);
+ const currentAccountId = useRef<string | null>(null);
+ const accountGeneration = useRef(0);
  useEffect(()=>setIntakeOpen(false),[workspaceId,accountId]);
  const [listCreateRequest,setListCreateRequest]=useState(0);
  const [createType,setCreateType]=useState<'company'|'person'|'deal'|null>(null),[csvOpen,setCsvOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false);
@@ -51,11 +55,13 @@ export default function Home(){
  const accountRequest = useRef(0);
  const clearSession = useCallback(() => {
   accountRequest.current++;
+  accountGeneration.current++;
+  currentAccountId.current = null;
   retainIntakeDrafts(null);
   setAccount(null);
   setIntakeOpen(false);
   setWorkspaceId('');
-  setLoadedWorkspaceId('');
+  setLoadedScope('');
  }, []);
  const refreshAccount = useCallback(async () => {
   const request = ++accountRequest.current;
@@ -69,6 +75,11 @@ export default function Home(){
    }
    const next = await response.json();
    if (request !== accountRequest.current) return;
+   if (currentAccountId.current !== next.user.id) {
+    currentAccountId.current = next.user.id;
+    accountGeneration.current++;
+    setLoadedScope('');
+   }
    retainIntakeDrafts(next.user.id);
    setAccount(next);
    const params = new URLSearchParams(window.location.search);
@@ -95,8 +106,45 @@ export default function Home(){
    channel.close();
   };
  }, [clearSession, refreshAccount]);
- const load=useCallback(async()=>{if(!workspaceId)return;try{const headers={'x-workspace-id':workspaceId};const [r,p,f]=await Promise.all([fetch('/api/crm',{cache:'no-store',headers}),fetch('/api/productivity',{cache:'no-store',headers}),fetch('/api/custom-fields',{cache:'no-store',headers})]);const [j,productivity,custom]=await Promise.all([r.json(),p.json(),f.json()]);if(currentWorkspaceId.current!==workspaceId)return;if(!r.ok)throw new Error(j.error||'Could not load records.');if(!p.ok)throw new Error(productivity.error||'Could not load workspace members.');if(!f.ok)throw new Error(custom.error||'Could not load custom fields.');setData(j);setFieldData(custom);setMembers(productivity.members);setUnreadCount(productivity.unreadCount);setLoadedWorkspaceId(workspaceId);setError('');}catch(e){if(currentWorkspaceId.current===workspaceId)setError(e instanceof Error?e.message:'Could not load records.');}finally{if(currentWorkspaceId.current===workspaceId)setLoading(false)}},[workspaceId]);
- useEffect(()=>{if(workspaceId){setLoading(true);setData(empty);setFieldData(emptyFieldData);setCustomDraft({});setMembers([]);setUnreadCount(0);void load()}},[load,workspaceId]);
+ const load = useCallback(async () => {
+  const generation = accountGeneration.current;
+  const isCurrent = () => currentAccountId.current === accountId &&
+   currentWorkspaceId.current === workspaceId && accountGeneration.current === generation;
+  if (!workspaceScope || !isCurrent()) return;
+  try {
+   const options = { cache: 'no-store' as const, headers: { 'x-workspace-id': workspaceId } };
+   const [recordsResponse, productivityResponse, fieldsResponse] = await Promise.all([
+    fetch('/api/crm', options), fetch('/api/productivity', options), fetch('/api/custom-fields', options),
+   ]);
+   const [records, productivity, custom] = await Promise.all([
+    recordsResponse.json(), productivityResponse.json(), fieldsResponse.json(),
+   ]);
+   if (!isCurrent()) return;
+   if (!recordsResponse.ok) throw new Error(records.error || 'Could not load records.');
+   if (!productivityResponse.ok) throw new Error(productivity.error || 'Could not load workspace members.');
+   if (!fieldsResponse.ok) throw new Error(custom.error || 'Could not load custom fields.');
+   setData(records);
+   setFieldData(custom);
+   setMembers(productivity.members);
+   setUnreadCount(productivity.unreadCount);
+   setLoadedScope(workspaceScope);
+   setError('');
+  } catch (error) {
+   if (isCurrent()) setError(error instanceof Error ? error.message : 'Could not load records.');
+  } finally {
+   if (isCurrent()) setLoading(false);
+  }
+ }, [accountId, workspaceId, workspaceScope]);
+ useEffect(() => {
+  if (!workspaceScope) return;
+  setLoading(true);
+  setData(empty);
+  setFieldData(emptyFieldData);
+  setCustomDraft({});
+  setMembers([]);
+  setUnreadCount(0);
+  void load();
+ }, [load, workspaceScope]);
  async function mutate(method:'POST'|'PATCH'|'DELETE',body:object,success:string){setSaving(true);setError('');setNotice('');try{const r=await fetch('/api/crm',{method,headers:{'Content-Type':'application/json','x-workspace-id':workspaceId},body:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw new Error(j.error||'Save failed.');await load();setNotice(success);return j;}catch(e){setError(e instanceof Error?e.message:'Save failed.');return null;}finally{setSaving(false)}}
  const activeWorkspace=account?.workspaces.find(w=>w.id===workspaceId),canWrite=activeWorkspace?.role!=='Viewer';
  async function authAction(action: string, body: object) {
@@ -126,7 +174,7 @@ export default function Home(){
  function closeRecord(){setTarget(null);const url=new URL(window.location.href);url.searchParams.delete('recordType');url.searchParams.delete('recordId');window.history.replaceState(null,'',url)}
 
  const open=(type:Target['type'],id:number)=>{setTarget({type,id});setDetailTab('notes');setNote('');setTask('');setDue('');setTaskAssignee('');setNotice('');const url=new URL(window.location.href);url.searchParams.set('workspace',workspaceId);url.searchParams.set('recordType',type);url.searchParams.set('recordId',String(id));window.history.replaceState(null,'',url)};
- useEffect(()=>{if(loading||loadedWorkspaceId!==workspaceId||!workspaceId||target)return;const url=new URL(window.location.href),type=url.searchParams.get('recordType'),id=url.searchParams.get('recordId');if(!type||!id)return;const controller=new AbortController();void fetch(`/api/records/lifecycle?action=resolve&type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`,{headers:{'x-workspace-id':workspaceId},signal:controller.signal,cache:'no-store'}).then(async r=>{const result=await r.json();if(!r.ok)throw new Error(result.error||'Record link is unavailable.');if(!controller.signal.aborted){setSection(result.type==='company'?'Companies':result.type==='person'?'People':'Deals');setTarget({type:result.type,id:result.id});if(result.redirected){url.searchParams.set('recordId',String(result.id));window.history.replaceState(null,'',url)}}}).catch(e=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:'Record link is unavailable.');});return()=>controller.abort();},[loading,loadedWorkspaceId,workspaceId,target]);
+ useEffect(()=>{if(loading||!workspaceReady||!workspaceId||target)return;const url=new URL(window.location.href),type=url.searchParams.get('recordType'),id=url.searchParams.get('recordId');if(!type||!id)return;const controller=new AbortController();void fetch(`/api/records/lifecycle?action=resolve&type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`,{headers:{'x-workspace-id':workspaceId},signal:controller.signal,cache:'no-store'}).then(async r=>{const result=await r.json();if(!r.ok)throw new Error(result.error||'Record link is unavailable.');if(!controller.signal.aborted){setSection(result.type==='company'?'Companies':result.type==='person'?'People':'Deals');setTarget({type:result.type,id:result.id});if(result.redirected){url.searchParams.set('recordId',String(result.id));window.history.replaceState(null,'',url)}}}).catch(e=>{if(!controller.signal.aborted)setError(e instanceof Error?e.message:'Record link is unavailable.');});return()=>controller.abort();},[loading,workspaceReady,workspaceId,target]);
  const recordName=(type:string,id:number)=>type==='company'?company(id)?.name:type==='person'?person(id)?.name:data.deals.find(x=>x.id===id)?.name;
  const navigate=(next:Section)=>{setSection(next);setTarget(null);setNotice('');const url=new URL(window.location.href);if(next!=='Lists')url.searchParams.delete('list');url.searchParams.delete('recordType');url.searchParams.delete('recordId');window.history.replaceState(null,'',url)};
  if(account===undefined)return <main className="authscreen">Loading sign-in…</main>;
@@ -134,23 +182,23 @@ export default function Home(){
  if(inviteToken)return <InviteAcceptance token={inviteToken} email={account.user.email} onJoined={async id=>{const url=new URL(window.location.href);url.searchParams.delete('invite');url.searchParams.set('workspace',id);window.history.replaceState(null,'',url);setWorkspaceId(id);setInviteToken('');await refreshAccount()}} onSignOut={async()=>{await authAction('logout',{})}}/>;
  if(!account.workspaces.length)return <WorkspaceSetup onCreated={refreshAccount}/>;
 
- return <WorkspaceShell section={section} workspace={activeWorkspace?.name||'Workspace'} email={account.user.email} role={activeWorkspace?.role||'Viewer'} unreadCount={loadedWorkspaceId===workspaceId?unreadCount:0} navigate={navigate} onSettings={()=>setSettingsOpen(true)} onNewList={()=>{navigate('Lists');setListCreateRequest(v=>v+1)}} searchRecords={loadedWorkspaceId===workspaceId?[...data.companies.map(r=>({id:r.id,type:'company' as const,name:r.name,detail:r.domain||r.description||''})),...data.people.map(r=>({id:r.id,type:'person' as const,name:r.name,detail:r.email||company(r.companyId)?.name||''})),...data.deals.map(r=>({id:r.id,type:'deal' as const,name:r.name,detail:company(r.companyId)?.name||''}))]:[]} onOpen={(type,id)=>{navigate(type==='company'?'Companies':type==='person'?'People':'Deals');open(type,id)}}>
+ return <WorkspaceShell section={section} workspace={activeWorkspace?.name||'Workspace'} email={account.user.email} role={activeWorkspace?.role||'Viewer'} unreadCount={workspaceReady?unreadCount:0} navigate={navigate} onSettings={()=>setSettingsOpen(true)} onNewList={()=>{navigate('Lists');setListCreateRequest(v=>v+1)}} searchRecords={workspaceReady?[...data.companies.map(r=>({id:r.id,type:'company' as const,name:r.name,detail:r.domain||r.description||''})),...data.people.map(r=>({id:r.id,type:'person' as const,name:r.name,detail:r.email||company(r.companyId)?.name||''})),...data.deals.map(r=>({id:r.id,type:'deal' as const,name:r.name,detail:company(r.companyId)?.name||''}))]:[]} onOpen={(type,id)=>{navigate(type==='company'?'Companies':type==='person'?'People':'Deals');open(type,id)}}>
  {activeWorkspace?.role==='Viewer'&&<div className="warning">Viewer access · You can read records but cannot change them.</div>}
  {error&&<div className="alert" role="alert">{error} <AppButton onClick={()=>void load()}>Retry loading</AppButton></div>}{notice&&<div className="success" role="status">{notice}</div>}
- {loading||loadedWorkspaceId!==workspaceId?<div className="panel loading" role="status">Loading workspace…</div>:<>
+ {loading||!workspaceReady?<div className="panel loading" role="status">Loading workspace…</div>:<>
  {section==='Deals'&&canWrite&&<div className="toolbar"><AppButton onClick={()=>setIntakeOpen(true)}>Lead intake</AppButton></div>}
  {section==='Email capture'?<MailSection key={workspaceId} workspaceId={workspaceId} openRecord={open}/>:section==='Follow-ups'?<FollowupsSection key={workspaceId} workspaceId={workspaceId} openRecord={open}/>:section==='Trash'?<TrashSection key={workspaceId} workspaceId={workspaceId} onChanged={load}/>:section==='Fields'?<CustomFieldsSection key={workspaceId} workspaceId={workspaceId} role={activeWorkspace?.role||'Viewer'} data={fieldData} onSaved={load}/>:section==='Lists'?<ListsSection key={workspaceId} createRequest={listCreateRequest} onCreateHandled={()=>setListCreateRequest(0)} workspaceId={workspaceId} records={{companies:data.companies,deals:data.deals}} canCreate={!!canWrite}/>:section==='Reports'?<ReportsSection key={workspaceId} workspaceId={workspaceId} openRecord={open}/>:section==='Tasks'||section==='Notifications'?<ProductivitySection key={`${workspaceId}-${section}`} mode={section} workspaceId={workspaceId} userId={account.user.id} tasks={data.tasks} canWrite={!!canWrite} recordName={recordName} openRecord={(type,id)=>{setSection(type==='company'?'Companies':type==='person'?'People':'Deals');open(type,id)}} onSaved={load}/>:section==='Notes'?<section><div className="heading"><h1>Notes</h1><span className="muted">{data.notes.length} notes</span></div><p className="subtitle">Context and updates from your records. Open a record to add or edit notes.</p><div className="notes-index">{data.notes.map(n=><AppButton className="note-preview" key={n.id} onClick={()=>open(n.targetType as Target['type'],n.targetId)}><span className="muted">{recordName(n.targetType,n.targetId)} · {new Date(n.createdAt).toLocaleDateString()}</span><p>{n.body}</p><span className="textlink">Open record →</span></AppButton>)}{!data.notes.length&&<p className="empty">No notes yet. Add context from any record.</p>}</div></section>:section==='Home'?<HomeView email={account.user.email} tasks={data.tasks} userId={account.user.id} recordName={recordName} openRecord={open} navigate={navigate} canWrite={!!canWrite} create={type=>{setSection(type==='company'?'Companies':type==='person'?'People':'Deals');setCreateType(type)}}/>:
  <RecordCollection key={`${workspaceId}-${section}`} section={section as 'Companies'|'People'|'Deals'} companies={data.companies} people={data.people} deals={data.deals} canWrite={!!canWrite} saving={saving} stageDrafts={stageDrafts} moveDeal={moveDeal} open={open} onCreate={()=>setCreateType(section==='Companies'?'company':section==='People'?'person':'deal')} onCsv={()=>setCsvOpen(true)}/>
  }
  </>}
- <Dialog open={!!target&&!!details&&loadedWorkspaceId===workspaceId} onClose={closeRecord} title="Record details" wide><div className="record-detail-body">{error&&<p role="alert" className="alert">{error}</p>}{notice&&<p role="status" className="success">{notice}</p>}{target&&details&&<><div className="heading"><div><p className="eyebrow">{target.type} / {target.id}</p><h1><Avatar name={details.name}/>{details.name}</h1></div></div><div className="detailgrid"><section className="panel"><h2>Attributes</h2>{target.type==='company'&&<><div className="detailrow"><span>Domain</span><strong>{(details as Company).domain||'—'}</strong></div><p>{(details as Company).description||'No description yet.'}</p><h3>People</h3>{data.people.filter(p=>p.companyId===target.id).map(p=><AppButton className="textlink" key={p.id} onClick={()=>open('person',p.id)}>{p.name}</AppButton>)}<h3>Deals</h3>{data.deals.filter(d=>d.companyId===target.id).map(d=><AppButton className="textlink" key={d.id} onClick={()=>open('deal',d.id)}>{d.name}</AppButton>)}</>}
+ <Dialog open={!!target&&!!details&&workspaceReady} onClose={closeRecord} title="Record details" wide><div className="record-detail-body">{error&&<p role="alert" className="alert">{error}</p>}{notice&&<p role="status" className="success">{notice}</p>}{target&&details&&<><div className="heading"><div><p className="eyebrow">{target.type} / {target.id}</p><h1><Avatar name={details.name}/>{details.name}</h1></div></div><div className="detailgrid"><section className="panel"><h2>Attributes</h2>{target.type==='company'&&<><div className="detailrow"><span>Domain</span><strong>{(details as Company).domain||'—'}</strong></div><p>{(details as Company).description||'No description yet.'}</p><h3>People</h3>{data.people.filter(p=>p.companyId===target.id).map(p=><AppButton className="textlink" key={p.id} onClick={()=>open('person',p.id)}>{p.name}</AppButton>)}<h3>Deals</h3>{data.deals.filter(d=>d.companyId===target.id).map(d=><AppButton className="textlink" key={d.id} onClick={()=>open('deal',d.id)}>{d.name}</AppButton>)}</>}
  {target.type==='person'&&<><p>{(details as Person).email||'No email saved'}</p><p>Company <AppButton className="textlink" onClick={()=>open('company',(details as Person).companyId)}>{company((details as Person).companyId)?.name}</AppButton></p></>}
  {target.type==='deal'&&<><div className="detailrow"><span>Company</span><AppButton className="textlink" onClick={()=>open('company',(details as Deal).companyId)}>{company((details as Deal).companyId)?.name}</AppButton></div><div className="detailrow"><span>Person</span><AppButton className="textlink" onClick={()=>open('person',(details as Deal).personId)}>{person((details as Deal).personId)?.name}</AppButton></div><div className="detailrow"><span>Owner label</span><strong>{(details as Deal).owner}</strong></div><div className="detailrow"><span>Value · {(details as Deal).currency}</span><strong>{money((details as Deal).valueCents,(details as Deal).currency)}</strong></div><label className="field">Pipeline stage<select disabled={saving||!canWrite} value={stageDrafts[target.id]??(details as Deal).stage} onChange={e=>void moveDeal(target.id,e.target.value)} >{STAGES.map(s=><option key={s}>{s}</option>)}</select></label>{stageDrafts[target.id]&&<AppButton className="textlink" disabled={saving} onClick={()=>void moveDeal(target.id,stageDrafts[target.id])}>Retry selected stage</AppButton>}{(details as Deal).lostReason&&<p>Lost reason: {(details as Deal).lostReason}</p>}{(details as Deal).wonClosedAt&&<p>Won on {new Date((details as Deal).wonClosedAt!).toLocaleString()}</p>}</>}
  {target.type==='deal'&&canWrite&&<IntakeHandoff key={`intake-${workspaceId}-${target.id}`} workspaceId={workspaceId} dealId={target.id} userId={account.user.id} admin={activeWorkspace?.role==='Admin'} members={members} tasks={data.tasks} onSaved={load}/>}
  <CustomRecordFields key={`fields-${workspaceId}-${target.type}-${target.id}`} type={target.type} id={target.id} version={details.version} workspaceId={workspaceId} data={fieldData} canWrite={!!canWrite} onSaved={load}/>{canWrite&&<RecordEditor key={`editor-${workspaceId}-${target.type}-${target.id}`} type={target.type} record={details} workspaceId={workspaceId} companies={data.companies} people={data.people} canWrite={!!canWrite} onSaved={load} onRefresh={load}/>}{canWrite&&<RecordLifecycle key={`lifecycle-${workspaceId}-${target.type}-${target.id}`} workspaceId={workspaceId} type={target.type} record={details} records={target.type==='company'?data.companies:target.type==='person'?data.people:data.deals} onChanged={load} onRemoved={()=>{setTarget(null);const url=new URL(window.location.href);url.searchParams.delete('recordType');url.searchParams.delete('recordId');window.history.replaceState(null,'',url)}} onMerged={id=>open(target.type,id)}/>}</section><section className="panel activity"><AttioTabs ariaLabel="Record activity" tabs={[{id:'notes',label:'Notes',icon:'note'},{id:'tasks',label:'Tasks',icon:'task'},{id:'history',label:'Activity',icon:'activity'}]} active={detailTab} onChange={setDetailTab}/><div hidden={detailTab!=='notes'}><h2>Notes</h2>{data.notes.filter(n=>n.targetType===target.type&&n.targetId===target.id).map(n=><div className="activityitem" key={n.id}><p>{n.body}</p><small>{new Date(n.createdAt).toLocaleString()}</small>{canWrite&&<RecordEditor key={`${workspaceId}-note-${n.id}`} type="note" record={n} workspaceId={workspaceId} companies={data.companies} people={data.people} canWrite={!!canWrite} onSaved={load} onRefresh={load}/>}<RecordHistory type="note" id={n.id} version={n.version} workspaceId={workspaceId}/>{canWrite&&<AppButton aria-label="Delete note" onClick={()=>void mutate('DELETE',{type:'note',id:n.id,version:n.version},'Note removed.')}>Remove</AppButton>}</div>)}{!data.notes.some(n=>n.targetType===target.type&&n.targetId===target.id)&&<p className="muted">No notes yet.</p>}{canWrite&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('POST',{type:'note',targetType:target.type,targetId:target.id,body:note},'Note saved.'))setNote('')}}><label className="field">Add a note<AppTextarea required maxLength={2000} value={note} onChange={e=>setNote(e.target.value)} placeholder="Add context for the team"/></label><AppButton className="primary" disabled={saving||!canWrite}>{saving?'Saving…':'Save note'}</AppButton></form>}</div><div hidden={detailTab!=='tasks'}><h2>Tasks</h2>{data.tasks.filter(t=>t.targetType===target.type&&t.targetId===target.id).map(t=><TaskItem key={`${workspaceId}-${t.id}`} task={t} members={members} workspaceId={workspaceId} canWrite={!!canWrite} recordName={recordName} openRecord={open} onSaved={load}/>)}{!data.tasks.some(t=>t.targetType===target.type&&t.targetId===target.id)&&<p className="muted">No tasks yet.</p>}{canWrite&&<form onSubmit={async e=>{e.preventDefault();if(await mutate('POST',{type:'task',targetType:target.type,targetId:target.id,title:task,dueDate:due,assigneeId:taskAssignee},'Task saved.')){setTask('');setDue('');setTaskAssignee('')}}}><label className="field">Task title<AppInput required maxLength={160} value={task} onChange={e=>setTask(e.target.value)}/></label><label className="field">Due date · optional<AppInput type="date" value={due} onChange={e=>setDue(e.target.value)}/></label><label className="field">Assigned to<select value={taskAssignee} onChange={e=>setTaskAssignee(e.target.value)}><option value="">Unassigned</option>{members.map(member=><option key={member.id} value={member.id}>{member.email}</option>)}</select></label><AppButton className="primary" disabled={saving||!canWrite}>{saving?'Saving…':'Add task'}</AppButton></form>}</div>{target.type!=='deal'&&<RecordMail key={`mail-${workspaceId}-${target.type}-${target.id}`} workspaceId={workspaceId} type={target.type} id={target.id} openRecord={open}/>}<div hidden={detailTab!=='history'}>{target.type==='deal'&&<DealHistory workspaceId={workspaceId} dealId={target.id} stage={(details as Deal).stage}/>}<RecordHistory type={target.type} id={target.id} version={details.version} workspaceId={workspaceId}/><LifecycleHistory workspaceId={workspaceId} type={target.type} id={target.id} version={details.version}/></div></section></div></>}</div></Dialog>
  <Dialog open={lostDealId!==null} onClose={()=>{if(lostDealId!==null)setStageDrafts(current=>{const next={...current};delete next[lostDealId];return next});setLostDealId(null)}} title="Mark deal as lost"><form className="create" onSubmit={async e=>{e.preventDefault();const deal=data.deals.find(d=>d.id===lostDealId);if(!deal)return;const saved=await mutate('PATCH',{type:'deal',id:deal.id,version:deal.version,stage:'Lost',lostReason:lostReasonDraft},'Stage updated.');if(saved){setStageDrafts(current=>{const next={...current};delete next[deal.id];return next});setLostDealId(null)}}}><p className="muted">A Lost deal requires a reason. This is saved with its stage history.</p><label className="field">Lost reason<AppInput required maxLength={500} value={lostReasonDraft} onChange={e=>setLostReasonDraft(e.target.value)}/></label>{error&&<p role="alert" className="alert">{error}</p>}<AppButton className="primary" disabled={saving}>{saving?'Saving…':'Mark as lost'}</AppButton></form></Dialog>
  <Dialog open={intakeOpen} onClose={()=>setIntakeOpen(false)} title="Lead intake">
- {intakeOpen&&canWrite&&loadedWorkspaceId===workspaceId&&<LeadIntake key={`${account.user.id}-${workspaceId}`} workspaceId={workspaceId} userId={account.user.id} companies={data.companies} people={data.people} members={members} fields={fieldData.fields} onSaved={async id=>{await load();if(currentWorkspaceId.current===workspaceId){setIntakeOpen(false);setSection('Deals');open('deal',id)}}}/>}
+ {intakeOpen&&canWrite&&workspaceReady&&<LeadIntake key={`${account.user.id}-${workspaceId}`} workspaceId={workspaceId} userId={account.user.id} companies={data.companies} people={data.people} members={members} fields={fieldData.fields} onSaved={async id=>{await load();if(currentWorkspaceId.current===workspaceId&&currentAccountId.current===accountId){setIntakeOpen(false);setSection('Deals');open('deal',id)}}}/>}
  </Dialog>
  <Dialog open={!!createType} onClose={()=>setCreateType(null)} title={`New ${createType||'record'}`}>
  {error&&<p className="alert" role="alert">{error}</p>}

@@ -194,7 +194,7 @@ try {
   const reassign = { type: 'task', id: completed.data.taskId, version: done.data.version, assigneeId: users[0] };
   assert.equal((await call(crmPatch, 'PATCH', reassign, viewer.cookie, viewer.workspaceId)).response.status, 404);
   assert.equal((await call(crmGet, 'GET', undefined, viewer.cookie, viewer.workspaceId, `?intake=${linked.id}`)).response.status, 404);
-  assert.equal((await call(crmPost, 'POST', existing, viewer.cookie, viewer.workspaceId)).response.status, 404);
+  assert.equal((await call(crmPost, 'POST', { ...existing, preparedBy: users[1] }, viewer.cookie, viewer.workspaceId)).response.status, 404);
   assert.equal((await call(authPost, 'POST', { action: 'setMember', email: emails[1], role: 'Viewer' }, owner.cookie, owner.workspaceId)).response.status, 200);
   assert.equal((await call(crmPost, 'POST', intake, viewer.cookie, owner.workspaceId)).response.status, 403);
   assert.equal((await call(crmPatch, 'PATCH', reassign, viewer.cookie, owner.workspaceId)).response.status, 403);
