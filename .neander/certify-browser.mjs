@@ -155,7 +155,7 @@ export async function checkIntakeDraftSignOut({ page, origin, company, person, u
   }
 }
 
-export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm }) {
+export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal }) {
   const runtime = '/certification-browser/probe.mjs';
   const { verifyBrowser } = await import(runtime);
   await verifyBrowser({ origin, cookie, scenario: 'folio-intake-booking-recovery' }, async (page, check) => {
@@ -163,6 +163,22 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
     start.searchParams.set('workspace', workspaceId);
     await page.goto(start.href);
     await page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }).waitFor();
+    const navigation = page.getByRole('navigation', { name: 'Workspace', exact: true });
+    await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+    const stage = page.getByLabel(`Stage for ${browserDeal.name}`, { exact: true });
+    await stage.selectOption('Proposal');
+    const correction = page.getByRole('dialog', { name: 'Complete stage change', exact: true });
+    await correction.getByRole('alert').filter({ hasText: 'Required for Proposal: Qualification confirmed.' }).waitFor();
+    assert.equal(await correction.getByLabel('Stage', { exact: true }).inputValue(), 'Proposal');
+    await correction.getByLabel(/Value in currency units/).fill('0');
+    await correction.getByLabel('Qualification confirmed', { exact: true }).selectOption('false');
+    await correction.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await correction.waitFor({ state: 'hidden' });
+    await page.reload();
+    await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+    assert.equal(await stage.inputValue(), 'Proposal');
+    assert.equal((await readCrm()).deals.find(deal => deal.id === browserDeal.id)?.valueCents, 0);
+    check('deal-stage-rejection-inline-correction-and-reload', true);
     await checkIntakeRecovery({ page, origin, company, person, user, readCrm });
     check('intake-correction-replay-and-booking', true);
     await checkIntakeDraftSignOut({ page, origin, company, person, user });

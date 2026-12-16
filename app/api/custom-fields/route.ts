@@ -1,11 +1,15 @@
 import { NextResponse } from 'next/server';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { getDb } from '../../../server/db';
-import { customFields, customValues } from '../../../server/schema';
-import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
+import { customFields, customValues, dealStageRequirements } from '../../../server/schema';
+import { AccessError, requireCurrentAdmin, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { CustomFieldError, customLock, customRecordTable, kindOf, objectType, optionsOf, saveCustomValues } from '../../../server/custom-fields';
 import { activeRecordIds } from '../../../server/record-lifecycle';
 import { readBodyText } from '../../../server/request-body';
+import { STAGES } from '../../../shared/crm';
+import { dealFields } from '../../../shared/stage-requirements';
+import { activeDealFields } from '../../../server/stage-requirements';
+import { followupLock } from '../../../server/followups';
 
 export const dynamic = 'force-dynamic';
 function fail(error: unknown) {
@@ -26,13 +30,16 @@ export async function GET(request: Request) {
   try {
     const { workspaceId, role } = await workspaceAccess(request);
     const db = getDb();
-    const [fields, values] = await Promise.all([
+    const [fields, values, requirements] = await Promise.all([
       db.select().from(customFields).where(eq(customFields.workspaceId, workspaceId)).orderBy(customFields.createdAt, customFields.id),
       db.select({ fieldId: customValues.fieldId, recordId: customValues.recordId, value: customValues.value }).from(customValues).innerJoin(customFields, and(eq(customFields.id, customValues.fieldId), eq(customFields.workspaceId, workspaceId))).where(eq(customValues.workspaceId, workspaceId)),
+      db.select().from(dealStageRequirements).where(eq(dealStageRequirements.workspaceId, workspaceId)),
     ]);
     const visible = await activeRecordIds(workspaceId, role);
     const typeByField = new Map(fields.map(field => [field.id, field.objectType]));
-    return NextResponse.json({ fields, values: values.filter(value => visible(typeByField.get(value.fieldId) || '', value.recordId)) });
+    const active = new Set([...Object.keys(dealFields), ...fields.filter(field => field.objectType === 'deal' && !field.archivedAt).map(field => field.id)]);
+    return NextResponse.json({ fields, values: values.filter(value => visible(typeByField.get(value.fieldId) || '', value.recordId)),
+      stageRequirements: Object.fromEntries(requirements.map(rule => [rule.stage, rule.fieldKeys.filter(key => active.has(key))])) });
   } catch (error) { return fail(error); }
 }
 export async function POST(request: Request) {
@@ -65,9 +72,30 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     sameOrigin(request);
-    const { workspaceId, role } = await workspaceAccess(request, true);
-    if (role !== 'Admin') throw new AccessError('Only an Admin can archive fields.', 403);
+    const access = await workspaceAccess(request, true);
+    const { workspaceId, role } = access;
+    if (role !== 'Admin') throw new AccessError('Only an Admin can manage field settings.', 403);
     const body = await bodyOf(request);
+    if (body.action === 'stageRequirements') {
+      const stage = STAGES.find(stage => stage === body.stage);
+      const keys: unknown = body.fieldKeys;
+      if (!stage || !Array.isArray(keys) || keys.length > 32 + Object.keys(dealFields).length ||
+        !keys.every(key => typeof key === 'string') || new Set(keys).size !== keys.length) {
+        throw new CustomFieldError('Choose a pipeline stage and distinct deal fields.');
+      }
+      await getDb().transaction(async tx => {
+        await tx.execute(followupLock(workspaceId));
+        await requireCurrentAdmin(tx, access, 'Only current Admins can manage stage requirements.');
+        await tx.execute(customLock(workspaceId));
+        const fields = await tx.select({ id: customFields.id }).from(customFields).where(activeDealFields(workspaceId));
+        const allowed = new Set([...Object.keys(dealFields), ...fields.map(field => field.id)]);
+        if (keys.some(key => !allowed.has(key))) throw new CustomFieldError('Choose only active deal fields in this workspace.');
+        await tx.insert(dealStageRequirements).values({ workspaceId, stage, fieldKeys: keys }).onConflictDoUpdate({
+          target: [dealStageRequirements.workspaceId, dealStageRequirements.stage], set: { fieldKeys: keys },
+        });
+      });
+      return NextResponse.json({ stage, fieldKeys: keys });
+    }
     if (body.action !== 'archive' || typeof body.id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(body.id)) throw new CustomFieldError('Choose a field to archive.');
     const fieldId = body.id;
     const [field] = await getDb().transaction(async tx => {

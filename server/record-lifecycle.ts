@@ -3,6 +3,8 @@ import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { getDb } from './db';
 import type { Role } from './auth';
 import { visibleToRole } from './record-visibility';
+import { customLock } from './custom-fields';
+import { checkStageRequirements } from './stage-requirements';
 import { companies, people, deals, dealStageEvents, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordLifecycleEvents, leadIntakes, memberships } from './schema';
 
 export type RecordType = 'company' | 'person' | 'deal';
@@ -163,6 +165,7 @@ export async function restoreRecord(workspaceId: string, userId: string, type: R
 export async function mergeRecords(workspaceId: string, userId: string, type: RecordType, sourceId: number, targetId: number, snapshot: string, resolutions: Record<string, Resolution>) {
   return getDb().transaction(async tx => {
     await tx.execute(lock(workspaceId));
+    if (type === 'deal') await tx.execute(customLock(workspaceId));
     const preview = await previewMerge(tx, workspaceId, userId, type, sourceId, targetId);
     if (preview.snapshot !== snapshot) throw new LifecycleError('These records changed. Review a fresh merge preview.', 409);
     const conflictKeys = new Set(preview.conflicts.map(conflict => conflict.key));
@@ -219,6 +222,9 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
       await tx.update(deals).set({ personId: targetId, companyId: Number(selected.companyId), version: sql`${deals.version} + 1` }).where(and(eq(deals.workspaceId, workspaceId), eq(deals.personId, sourceId)));
       await tx.update(deals).set({ companyId: Number(selected.companyId), version: sql`${deals.version} + 1` }).where(and(eq(deals.workspaceId, workspaceId), eq(deals.personId, targetId), ne(deals.companyId, Number(selected.companyId))));
     } else {
+      if ((target as typeof deals.$inferSelect).stage !== selected.stage) {
+        await checkStageRequirements(tx, workspaceId, targetId, String(selected.stage), selected);
+      }
       await tx.update(deals).set({ intakeRestricted, name: String(selected.name), companyId: Number(selected.companyId), personId: Number(selected.personId), stage: String(selected.stage), owner: String(selected.owner), valueCents: Number(selected.valueCents), currency: String(selected.currency), lostReason: selected.lostReason as string | null, wonClosedAt: selected.stage === 'Won' ? selected.wonClosedAt as Date | null : null, version: target.version + 1 }).where(eq(deals.id, targetId));
       if ((target as typeof deals.$inferSelect).stage !== selected.stage) await tx.insert(dealStageEvents).values({ workspaceId, dealId: targetId, fromStage: (target as typeof deals.$inferSelect).stage, toStage: String(selected.stage), lostReason: selected.lostReason as string | null });
     }

@@ -101,6 +101,45 @@ try {
     await request('/api/crm', 200, 'DELETE', { type: 'note', id: note.id, version: note.version });
   }
   const crm = async (status, method = 'GET', body, query = '') => (await request('/api/crm' + query, status, method, body)).json();
+  const stagePerson = await crm(201, 'POST', { type: 'person', name: 'Fictional stage contact', companyId: company.id });
+  const qualification = await (await request('/api/custom-fields', 201, 'POST', {
+    objectType: 'deal', kind: 'checkbox', name: 'Qualification confirmed', required: false, unique: false,
+  })).json();
+  const fieldKeys = ['valueCents', qualification.id];
+  await request('/api/custom-fields', 200, 'PATCH', { action: 'stageRequirements', stage: 'Proposal', fieldKeys });
+  await request('/api/followups', 200, 'POST', {
+    name: 'Proposal next step', stage: 'Proposal', title: 'Review proposal', assigneeId: profile.user.id,
+    offsetDays: 2, timeZone: 'UTC', enabled: true,
+  });
+  const stageDeal = name => crm(201, 'POST', { type: 'deal', name, companyId: company.id, personId: stagePerson.id,
+    stage: 'Lead', owner: 'Fictional owner', valueCents: 1000 });
+  const gated = await stageDeal('Fictional proposal gate');
+  const history = async () => (await (await request('/api/deals/history?dealId=' + gated.id, 200)).json()).events;
+  const beforeEvents = await history();
+  const transition = { type: 'deal', id: gated.id, version: gated.version, stage: 'Proposal', valueCents: 0 };
+  const invalid = await crm(422, 'PATCH', transition);
+  assert.deepEqual(invalid.missingStageFields, ['Qualification confirmed'], 'Report the missing field and accept a zero expected value');
+  const readDeal = async () => (await crm(200)).deals.find(deal => deal.id === gated.id);
+  const readTasks = async () => (await crm(200)).tasks.filter(task => task.targetType === 'deal' && task.targetId === gated.id);
+  assert.deepEqual(await readDeal(), gated, 'Rejected transition preserves the persisted deal');
+  assert.deepEqual(await history(), beforeEvents, 'Rejected transition writes no stage history');
+  assert.deepEqual(await readTasks(), [], 'Rejected transition creates no follow-up');
+  const correction = { ...transition, customValues: { [qualification.id]: false } };
+  const moved = await crm(200, 'PATCH', correction);
+  await crm(409, 'PATCH', correction);
+  await crm(200, 'PATCH', { ...correction, version: moved.version });
+  assert.deepEqual(await readDeal(), moved, 'Corrected deal persists unchanged after retry');
+  const events = await history();
+  assert.equal(events.length, beforeEvents.length + 1);
+  assert.equal(events.at(-1).toStage, 'Proposal');
+  const tasks = await readTasks();
+  assert.equal(tasks.length, 1, 'Corrected and retried transition writes one follow-up');
+  assert.equal(tasks[0].assigneeId, profile.user.id);
+  assert.equal(tasks[0].dueDate, new Date(Date.parse(events.at(-1).changedAt) + 2 * 86400_000).toISOString().slice(0, 10));
+  const fields = await (await request('/api/custom-fields', 200)).json();
+  assert.deepEqual(fields.stageRequirements.Proposal, fieldKeys);
+  assert.ok(fields.values.some(item => item.fieldId === qualification.id && item.recordId === gated.id && item.value === false));
+
   for (const outcome of ['Booked', 'Taken over']) {
     const input = { type: 'intake', preparedBy: profile.user.id, requestId: randomUUID(), companyId: company.id, personName: 'Fictional prospect',
       name: 'Certification intake ' + outcome, assigneeId: profile.user.id, dueDate: new Date().toISOString().slice(0, 10) };
@@ -128,6 +167,8 @@ try {
     assert.deepEqual(remaining, [manual], 'Handoff and replay preserve the manual task and suppress the intake reminder');
     const other = await (await request('/api/auth', 201, 'POST', { action: 'createWorkspace', name: 'Fictional isolated workspace' })).json();
     workspaceId = other.workspace.id;
+    assert.deepEqual((await (await request('/api/custom-fields', 200)).json()).stageRequirements, {});
+    await crm(404, 'PATCH', { ...correction, version: moved.version });
     await crm(404, 'GET', undefined, '?intake=' + deal.id);
     await crm(404, 'POST', input);
     await crm(404, 'PATCH', { type: 'task', id: intake.taskId, version: 1, assigneeId: profile.user.id });
@@ -137,9 +178,10 @@ try {
     const person = await crm(201, 'POST', { type: 'person', name: 'Fictional browser prospect', companyId: company.id });
     const supportModule = '/clone-browser.mjs';
     const { checkHostedIntake } = await import(supportModule);
-    await checkHostedIntake({ origin: origin.origin, cookie, workspaceId, company, person, user: profile.user.id, readCrm: () => crm(200) });
+    const browserDeal = await stageDeal('Fictional proposal browser correction');
+    await checkHostedIntake({ origin: origin.origin, cookie, workspaceId, company, person, user: profile.user.id, readCrm: () => crm(200), browserDeal });
   }
-  reference += '; lead intake replay and both handoff outcomes';
+  reference += '; stage requirements reject atomically and persist zero/false with one follow-up across retries; lead intake replay and both handoff outcomes';
 } finally {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
 }

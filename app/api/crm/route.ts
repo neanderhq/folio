@@ -10,6 +10,7 @@ import { followupLock as identityLock, runFollowups, writableAssignee } from '..
 import { activeTask, visibleToRole } from '../../../server/record-visibility';
 import { checkCrmWriteBudget, CrmWriteBudgetError } from '../../../server/crm-write-budget';
 import { readBodyText } from '../../../server/request-body';
+import { checkStageRequirements, StageRequirementsError } from '../../../server/stage-requirements';
 
 export const dynamic = 'force-dynamic';
 type Target = 'company' | 'person' | 'deal';
@@ -149,6 +150,7 @@ async function handoffIntake(workspaceId: string, actorId: string, dealId: numbe
   });
 }
 function fail(error: unknown) {
+  if (error instanceof StageRequirementsError) return NextResponse.json({ error: error.message, missingStageFields: error.fields }, { status: 422 });
   if (error instanceof AccessError) return NextResponse.json({ error: error.message }, { status: error.status });
   if (error instanceof CustomFieldError) return NextResponse.json({ error: error.message }, { status: error.status });
   if (error && typeof error === 'object' && 'cause' in error && error.cause && typeof error.cause === 'object' && 'constraint' in error.cause && error.cause.constraint === 'crm_custom_values_unique_idx') return NextResponse.json({ error: 'A custom field value must be unique in this workspace.' }, { status: 409 });
@@ -241,7 +243,7 @@ export async function PATCH(request: Request) { try {
   }
   if (b.type !== 'company' && b.type !== 'person' && b.type !== 'deal' && b.type !== 'note') throw new InputError('Choose a company, person, deal, or note to update.');
   const type = b.type, expectedVersion = versionOf(b.version);
-  const allowed = { company: ['name', 'domain', 'description'], person: ['name', 'email', 'companyId'], deal: ['name', 'companyId', 'personId', 'stage', 'owner', 'valueCents', 'currency', 'lostReason'], note: ['body'] }[type];
+  const allowed = { company: ['name', 'domain', 'description'], person: ['name', 'email', 'companyId'], deal: ['name', 'companyId', 'personId', 'stage', 'owner', 'valueCents', 'currency', 'lostReason', 'customValues'], note: ['body'] }[type];
   const fields = Object.keys(b).filter(key => key !== 'type' && key !== 'id' && key !== 'version');
   if (!fields.length || fields.some(key => !allowed.includes(key))) throw new InputError('Choose valid fields to update.');
   const result = await db.transaction(async tx => {
@@ -282,6 +284,7 @@ export async function PATCH(request: Request) { try {
       track('name', current.name, name); track('email', current.email, email); track('companyId', current.companyId, companyId);
       saved = Object.keys(changes).length ? (await tx.update(people).set({ name, email, companyId, version: current.version + 1 }).where(and(eq(people.id, recordId), eq(people.workspaceId, workspaceId), eq(people.version, expectedVersion))).returning())[0] : current;
     } else if (type === 'deal') {
+      await tx.execute(customLock(workspaceId));
       const [current] = await tx.select().from(deals).where(and(eq(deals.id, recordId), eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).for('update').limit(1);
       if (!current) throw new InputError('The record was not found.', 404);
       if (current.version !== expectedVersion) throw new InputError('This record changed since you opened it. Your draft is still here; refresh before saving again.', 409);
@@ -291,7 +294,9 @@ export async function PATCH(request: Request) { try {
       const selectedStage = 'stage' in b ? stage(b.stage) : current.stage;
       const owner = 'owner' in b ? required(b.owner, 'Owner', 80) : current.owner;
       const selectedCurrency = 'currency' in b ? currency(b.currency) : current.currency;
-      const valueCents = 'valueCents' in b ? Number(b.valueCents) : current.valueCents;
+      const valueCents = 'valueCents' in b
+        ? (typeof b.valueCents === 'number' || typeof b.valueCents === 'string' && b.valueCents.trim() ? Number(b.valueCents) : NaN)
+        : current.valueCents;
       if (!Number.isSafeInteger(valueCents) || valueCents < 0 || valueCents > 2147483647) throw new InputError('Value must be a nonnegative whole number of currency minor units.');
       const [linkedCompany] = await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.id, companyId), eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(1);
       const [linkedPerson] = await tx.select({ id: people.id, companyId: people.companyId }).from(people).where(and(eq(people.id, personId), eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(1);
@@ -303,7 +308,11 @@ export async function PATCH(request: Request) { try {
       track('name', current.name, name); track('companyId', current.companyId, companyId); track('personId', current.personId, personId);
       track('stage', current.stage, selectedStage); track('owner', current.owner, owner); track('valueCents', current.valueCents, valueCents);
       track('currency', current.currency, selectedCurrency); track('lostReason', current.lostReason, reason);
-      saved = Object.keys(changes).length ? (await tx.update(deals).set({ name, companyId, personId, stage: selectedStage, owner, valueCents, currency: selectedCurrency, lostReason: reason, wonClosedAt, version: current.version + 1 }).where(and(eq(deals.id, recordId), eq(deals.workspaceId, workspaceId), eq(deals.version, expectedVersion))).returning())[0] : current;
+      const customChanged = 'customValues' in b && await saveCustomValues(tx, workspaceId, 'deal', recordId, b.customValues, false);
+      if (current.stage !== selectedStage) {
+        await checkStageRequirements(tx, workspaceId, recordId, selectedStage, { name, companyId, personId, owner, valueCents, currency: selectedCurrency });
+      }
+      saved = customChanged || Object.keys(changes).length ? (await tx.update(deals).set({ name, companyId, personId, stage: selectedStage, owner, valueCents, currency: selectedCurrency, lostReason: reason, wonClosedAt, version: current.version + 1 }).where(and(eq(deals.id, recordId), eq(deals.workspaceId, workspaceId), eq(deals.version, expectedVersion))).returning())[0] : current;
       if (current.stage !== selectedStage) { const [event] = await tx.insert(dealStageEvents).values({ workspaceId, dealId: recordId, fromStage: current.stage, toStage: selectedStage, changedAt: now, lostReason: reason }).returning(); await runFollowups(tx, workspaceId, user.id, recordId, selectedStage, event.id, now); }
     } else {
       const [current] = await tx.select().from(notes).where(and(eq(notes.id, recordId), eq(notes.workspaceId, workspaceId))).for('update').limit(1);

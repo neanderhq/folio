@@ -169,6 +169,12 @@ export const workspaceSeeds = pgTable('crm_workspace_seeds', {
   appliedAt: timestamp('applied_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [primaryKey({ columns: [t.workspaceId, t.version] })]);
 
+export const dealStageRequirements = pgTable('crm_deal_stage_requirements', {
+  workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  stage: varchar('stage', { length: 20 }).notNull(),
+  fieldKeys: jsonb('field_keys').$type<string[]>().notNull(),
+}, t => [primaryKey({ columns: [t.workspaceId, t.stage] })]);
+
 export const followupRules = pgTable('crm_followup_rules', {
   id: uuid('id').defaultRandom().primaryKey(), workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id),
   name: varchar('name', { length: 80 }).notNull(), stage: varchar('stage', { length: 20 }).notNull(),
