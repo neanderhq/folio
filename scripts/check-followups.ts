@@ -280,7 +280,36 @@ async function main() {
     assert.equal(response.data.results[0].message, 'Required for Discovery: Batch qualification.');
   }
   assert.deepEqual(await readDeal(localInvalid.id), gateBaseline);
-  console.log('Stage batches passed: read-only preview, capacity exclusion, stale and invalid rows, workspace roles, per-deal rollback, concurrent retry and saved outcomes.');
+  // Seed through SQL so the selection fixture does not consume the CRM write budget.
+  const { rows: limitDeals } = await db.query<{ id: number; version: number }>(
+    `insert into deals (workspace_id, company_id, person_id, name, stage, owner, value_cents, currency)
+     select $1, $2, $3, 'Fictional batch limit deal ' || n, 'Lead', 'Fictional owner', 0, 'USD'
+     from generate_series(1, 21) as series(n) returning id, version`,
+    [admin.workspace, company.id, person.id],
+  );
+  const limitRecords = limitDeals.map(row => ({ ...row, lostReason: 'Fictional project ended' }));
+  const readLimitDeals = () => Promise.all(limitDeals.map(row => readDeal(row.id)));
+  const limitBaseline = await readLimitDeals();
+  assert.deepEqual((await latest(m)).data.receipt, gatedConfirmation.data);
+
+  const limitPreview = { mode: 'preview', stage: 'Lost', records: limitRecords };
+  const atLimit = await batch(m, { ...limitPreview, records: limitRecords.slice(0, 20) });
+  assert.equal(atLimit.status, 200);
+  assert.deepEqual(atLimit.data.results.map((row: { id: number; status: string }) => [row.id, row.status]),
+    limitRecords.slice(0, 20).map(row => [row.id, 'ready']));
+  const lastDealPreview = await batch(m, { ...limitPreview, records: limitRecords.slice(20) });
+  assert.equal(lastDealPreview.status, 200);
+  assert.equal(lastDealPreview.data.results[0].status, 'ready');
+  assert.deepEqual(await batch(m, limitPreview), { status: 400, data: { error: 'Select 1–20 deals.' } });
+
+  const oversizedConfirmation = await batch(m, {
+    ...limitPreview, mode: 'confirm', batchId: randomUUID(),
+    records: limitRecords.map(row => ({ ...row, approved: true })),
+  });
+  assert.deepEqual(oversizedConfirmation, { status: 400, data: { error: 'Select 1–20 deals.' } });
+  assert.deepEqual(await readLimitDeals(), limitBaseline, 'Oversized selection leaves deals, history, and tasks unchanged');
+  assert.deepEqual((await latest(m)).data.receipt, gatedConfirmation.data, 'Oversized selection preserves the latest receipt');
+  console.log('Stage batches passed: read-only preview, selection limit, capacity exclusion, stale and invalid rows, workspace roles, per-deal rollback, concurrent retry and saved outcomes.');
   console.log('Follow-ups passed: persisted rule/task/history, roles/isolation, fixed identity, timezone/DST, no-op/replay/re-entry, notices, stale rule, downgraded assignee, actual task-failure atomic rollback/recovery, disable and intake history visibility.');
  } finally {
   await db.query(`DROP TRIGGER IF EXISTS ${trigger} ON tasks`);await db.query(`DROP FUNCTION IF EXISTS ${trigger}()`);
