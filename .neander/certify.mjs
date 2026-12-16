@@ -36,7 +36,6 @@ const workspaceName = 'Folio staging certification ' + run;
 const email = process.env.NEANDER_CERTIFICATION_INBOX;
 const mailToken = process.env.NEANDER_CERTIFICATION_MAIL_TOKEN;
 assert.ok(email && mailToken, 'Disposable certification inbox required');
-const password = randomUUID() + 'aA1!';
 const config = await (await request('/api/auth/config', 200)).json();
 assert.ok(config.configured && !config.emulatorUrl, 'Actual native hosted authentication required');
 async function native(operation, values) {
@@ -47,33 +46,46 @@ async function native(operation, values) {
   assert.equal(response.status, 200, 'Native account operation must succeed');
   return response.json();
 }
-const signup = await native('signUp', { email, password, returnSecureToken: true });
-await request('/api/account-email', 200, 'POST', { purpose: 'verify', idToken: signup.idToken });
-const mail = async path => {
-  const response = await fetch(new URL(path, 'https://api.mail.tm'), { headers: { Authorization: 'Bearer ' + mailToken }, signal: AbortSignal.timeout(20_000) });
-  assert.equal(response.status, 200, 'Read the scoped disposable inbox'); return response.json();
-};
-let code;
-const deadline = Date.now() + 300_000;
-while (!code && Date.now() < deadline) {
-  const list = await mail('/messages');
-  for (const item of list['hydra:member'] || []) {
-    if (item.subject !== 'Verify your email for Folio') continue;
-    const message = await mail('/messages/' + encodeURIComponent(item.id));
-    assert.ok(message.text && message.html?.length, 'Actual received HTML and plain-text alternatives');
-    for (const raw of message.text.match(/https?:\/\/[^\s]+/g) || []) {
-      const action = new URL(raw);
-      if (action.origin === origin.origin && action.pathname === '/auth/action' && action.searchParams.get('mode') === 'verifyEmail') code = action.searchParams.get('oobCode');
-    }
-  }
-  if (!code) await new Promise(resolve => setTimeout(resolve, 5000));
+async function mail(path, expected, { token, method = 'GET', body } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (body) headers['Content-Type'] = 'application/json';
+  const response = await fetch(new URL(path, 'https://api.mail.tm'), {
+    method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+  });
+  assert.equal(response.status, expected, 'Disposable certification inbox operation');
+  return expected === 204 ? undefined : response.json();
 }
-assert.ok(code, 'Receive Folio verification email at the configured app origin');
-await native('update', { oobCode: code });
-const signedIn = await native('signInWithPassword', { email, password, returnSecureToken: true });
-const registration = await request('/api/auth', 200, 'POST', { action: 'session', idToken: signedIn.idToken });
-cookie = registration.headers.getSetCookie()[0]?.split(';', 1)[0];
-assert.ok(cookie?.startsWith('ledger_session='), 'Verified native identity must establish an app session');
+
+async function verifiedSession(address, token) {
+  const password = randomUUID() + 'aA1!';
+  const signup = await native('signUp', { email: address, password, returnSecureToken: true });
+  await request('/api/account-email', 200, 'POST', { purpose: 'verify', idToken: signup.idToken });
+  let code;
+  const deadline = Date.now() + 300_000;
+  while (!code && Date.now() < deadline) {
+    const list = await mail('/messages', 200, { token });
+    for (const item of list['hydra:member'] || []) {
+      if (item.subject !== 'Verify your email for Folio') continue;
+      const message = await mail('/messages/' + encodeURIComponent(item.id), 200, { token });
+      assert.ok(message.text && message.html?.length, 'Actual received HTML and plain-text alternatives');
+      for (const raw of message.text.match(/https?:\/\/[^\s]+/g) || []) {
+        const action = new URL(raw);
+        if (action.origin === origin.origin && action.pathname === '/auth/action' && action.searchParams.get('mode') === 'verifyEmail') code = action.searchParams.get('oobCode');
+      }
+    }
+    if (!code) await new Promise(resolve => setTimeout(resolve, 5000));
+  }
+  assert.ok(code, 'Receive Folio verification email at the configured app origin');
+  await native('update', { oobCode: code });
+  const signedIn = await native('signInWithPassword', { email: address, password, returnSecureToken: true });
+  const registration = await request('/api/auth', 200, 'POST', { action: 'session', idToken: signedIn.idToken });
+  const sessionCookie = registration.headers.getSetCookie()[0]?.split(';', 1)[0];
+  assert.ok(sessionCookie?.startsWith('ledger_session='), 'Verified native identity must establish an app session');
+  return sessionCookie;
+}
+
+cookie = await verifiedSession(email, mailToken);
 const created = await (await request('/api/auth', 201, 'POST', { action: 'createWorkspace', name: workspaceName })).json();
 workspaceId = created.workspace.id;
 
@@ -86,6 +98,43 @@ async function noteCsv(lines, action = 'preview', review, expected = 200) {
   form.set('file', new Blob([[noteHeader, ...lines].join('\n')], { type: 'text/csv' }), 'fictional-notes.csv');
   if (review) form.set('review', review);
   return (await request('/api/csv', expected, 'POST', form)).json();
+}
+
+async function verifyViewer(lines, review, ordinary, importedHistoryPath) {
+  // Give the colleague a separate verified account and mailbox on the disposable mail service.
+  const address = `folio-viewer-${run}@${email.split('@')[1]}`;
+  const credentials = { address, password: randomUUID() + 'aA1!' };
+  const inbox = await mail('/accounts', 201, { method: 'POST', body: credentials });
+  const { token } = await mail('/token', 200, { method: 'POST', body: credentials });
+  const adminCookie = cookie;
+  try {
+    const invitation = await (await request('/api/invitations', 201, 'POST', {
+      action: 'invite', email: address, role: 'Viewer',
+    })).json();
+    const invite = new URL(invitation.inviteUrl);
+    assert.equal(invite.origin, origin.origin);
+    const inviteToken = invite.searchParams.get('invite');
+    assert.ok(inviteToken, 'Viewer invitation has an acceptance token');
+    cookie = undefined;
+    cookie = await verifiedSession(address, token);
+    try {
+      await request('/api/crm', 404);
+      await request('/api/invitations', 200, 'POST', { action: 'accept', token: inviteToken });
+      const profile = await (await request('/api/auth', 200)).json();
+      assert.equal(profile.workspaces.find(item => item.id === workspaceId)?.role, 'Viewer');
+      await noteCsv(lines, 'preview', undefined, 403);
+      await noteCsv(lines, 'import', review, 403);
+      const { notes } = await (await request('/api/crm', 200)).json();
+      assert.deepEqual(notes, ordinary, 'Viewer still sees ordinary notes');
+      await request(importedHistoryPath, 404);
+      await request(`/api/records/history?type=note&id=${ordinary[0].id}`, 200);
+    } finally {
+      await request('/api/auth', 200, 'POST', { action: 'logout' });
+    }
+  } finally {
+    cookie = adminCookie;
+    await mail('/accounts/' + encodeURIComponent(inbox.id), 204, { token, method: 'DELETE' });
+  }
 }
 
 async function verifyNoteImport(company) {
@@ -146,7 +195,9 @@ async function verifyNoteImport(company) {
   assert.deepEqual(retry.noteCounts, { created: 0, unchanged: 4, rejected: 4 }, 'Identical retry');
   const conflict = await noteCsv([`person,${contact.id},shared,Changed note,2020-01-01T00:00:00Z`]);
   assert.match(conflict.outcomes[0].message, /conflicting/, 'Changed content for a saved source ID is rejected');
-  assert.deepEqual(await read(), saved, 'Retry and conflicts preserve the saved timeline');
+  await noteCsv([...lines, '"incomplete'], 'import', preview.review, 400);
+  assert.deepEqual(await read(), saved, 'Retry, conflicts and malformed commits preserve the saved timeline');
+  await verifyViewer(lines, preview.review, before, historyPath);
 
   workspaceId = other.workspace.id;
   try {
@@ -187,4 +238,4 @@ try {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
 }
 
-await writeFile(process.argv[2], JSON.stringify({ database: { status: 'passed', reference: `${reference}; Notes CSV preview, reconciliation, chronological timelines, retries and workspace isolation` }, auth: { status: 'passed', reference: 'native verified identity and Folio session' }, email: { status: 'passed', reference: 'received Folio verification HTML/plain and redeemed native code' } }));
+await writeFile(process.argv[2], JSON.stringify({ database: { status: 'passed', reference: `${reference}; Notes CSV preview, reconciliation, chronological timelines, retries, workspace isolation and Viewer read/write boundaries` }, auth: { status: 'passed', reference: 'native verified identities and Folio sessions for Admin and Viewer' }, email: { status: 'passed', reference: 'received Folio verification HTML/plain and redeemed native code' } }));

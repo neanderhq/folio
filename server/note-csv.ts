@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { and, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, notExists, sql } from 'drizzle-orm';
 import { NOTE_CSV_FIELDS, NOTE_CSV_MAX_ROWS, type NoteCounts, type NoteRowOutcome, type NoteTarget, type parseCsv } from '../shared/csv';
 import { CRM_COLLECTION_LIMIT } from '../shared/crm';
 import { AccessError } from './access-error';
@@ -18,6 +18,11 @@ type Candidate = {
 };
 type Planned = NoteRowOutcome & { candidate?: Candidate };
 export class NoteCsvError extends Error { constructor(message: string, public status = 400) { super(message); } }
+
+export function ordinaryNote() {
+  return notExists(getDb().select({ noteId: noteImports.noteId }).from(noteImports)
+    .where(and(eq(noteImports.workspaceId, notes.workspaceId), eq(noteImports.noteId, notes.id))));
+}
 
 function timestamp(value: string) {
   if (!value) return null;
@@ -75,11 +80,22 @@ async function plan(reader: Db | Tx, workspaceId: string, rows: Planned[], revie
   const [contacts, opportunities, previous, presentNotes] = await Promise.all([
     targets(people, ids('person')),
     targets(deals, ids('deal')),
-    reader.select().from(noteImports).where(and(eq(noteImports.workspaceId, workspaceId), inArray(noteImports.sourceNoteId, [...new Set(candidates.map(value => value.sourceNoteId))]))),
+    reader.select({
+      sourceNoteId: noteImports.sourceNoteId, fingerprint: noteImports.fingerprint,
+      targetType: noteImports.targetType, targetId: noteImports.targetId,
+      noteId: notes.id, currentTargetId: notes.targetId,
+    }).from(noteImports).leftJoin(notes, and(eq(notes.id, noteImports.noteId), eq(notes.workspaceId, noteImports.workspaceId)))
+      .where(and(eq(noteImports.workspaceId, workspaceId), inArray(noteImports.sourceNoteId, [...new Set(candidates.map(value => value.sourceNoteId))])))
+      .orderBy(noteImports.targetId),
     reader.select({ id: notes.id }).from(notes).where(eq(notes.workspaceId, workspaceId)).limit(CRM_COLLECTION_LIMIT),
   ]);
   const records = { person: new Map(contacts.map(record => [record.id, record])), deal: new Map(opportunities.map(record => [record.id, record])) };
-  const imported = new Map(previous.map(item => [mappingKey(item.sourceNoteId, item.targetType, item.targetId), item]));
+  const imported = new Map<string, typeof previous[number]>();
+  for (const item of previous) {
+    const key = mappingKey(item.sourceNoteId, item.targetType, item.currentTargetId ?? item.targetId);
+    // Both records may already have a mapping when merged. Prefer a surviving note over a tombstone.
+    if (!imported.get(key)?.noteId) imported.set(key, item);
+  }
   const fingerprints = new Map<string, Set<string>>();
   for (const { sourceNoteId, fingerprint } of [...previous, ...candidates]) {
     const seen = fingerprints.get(sourceNoteId) ?? new Set<string>();

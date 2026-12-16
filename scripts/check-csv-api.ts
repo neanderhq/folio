@@ -4,6 +4,7 @@ import { POST as authPost, GET as authGet } from './support/auth-fixture';
 import { GET as csvGet, POST as csvPost } from '../app/api/csv/route';
 import { GET as crmGet } from '../app/api/crm/route';
 import { GET as historyGet } from '../app/api/records/history/route';
+import { POST as lifecyclePost } from '../app/api/records/lifecycle/route';
 import { csvCell, parseCsv } from '../shared/csv';
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
@@ -18,7 +19,7 @@ async function register(label: string) {
   const cookie = response.headers.get('set-cookie')!.split(';')[0];
   const me = await authGet(new Request(`${origin}/api/auth`, { headers: { cookie } }));
   const data = await me.json(); users.push(data.user.id); workspaces.push(data.workspaces[0].id);
-  return { email, cookie, workspaceId: data.workspaces[0].id as string };
+  return { email, cookie, userId: data.user.id as string, workspaceId: data.workspaces[0].id as string };
 }
 function csvRequest(account: { cookie: string; workspaceId: string }, type: string, csv: string, action = 'import', mode = 'upsert', mapping?: object, review?: string) {
   const form = new FormData(); form.set('action', action); form.set('type', type); form.set('mode', mode);
@@ -60,7 +61,14 @@ async function notesRegression(a: Account, b: Account, viewer: Account, companyI
   const read = async (path: string, account = a) => (path.startsWith('/api/crm') ? crmGet : historyGet)(
     new Request(origin + path, { headers: { cookie: account.cookie, 'x-workspace-id': account.workspaceId } }),
   );
-  const auditBefore = (await client.query('SELECT count(*)::int AS count FROM record_changes WHERE workspace_id=$1', [workspace])).rows[0].count;
+  async function persisted(workspaceId: string) {
+    const notes = (await client.query('SELECT * FROM notes WHERE workspace_id=$1 ORDER BY id', [workspaceId])).rows;
+    const mappings = (await client.query('SELECT * FROM crm_note_imports WHERE workspace_id=$1 ORDER BY note_id', [workspaceId])).rows;
+    const audit = (await client.query('SELECT * FROM record_changes WHERE workspace_id=$1 ORDER BY id', [workspaceId])).rows;
+    return { notes, mappings, audit };
+  }
+  const before = await persisted(workspace);
+  const otherBefore = await persisted(b.workspaceId);
   const preview = await send(csv);
   assert.equal(preview.status, 200);
   const previewData = await preview.json();
@@ -69,10 +77,7 @@ async function notesRegression(a: Account, b: Account, viewer: Account, companyI
   assert.match(previewData.outcomes[5].message, /archived/);
   assert.equal(previewData.outcomes[6].message, previewData.outcomes[7].message);
   assert.ok(!JSON.stringify(previewData).includes('Private foreign contact'));
-  for (const [table, count] of [['notes', 2], ['crm_note_imports', 0], ['record_changes', auditBefore]] as const) {
-    const result = await client.query(`SELECT count(*)::int AS count FROM ${table} WHERE workspace_id=$1`, [workspace]);
-    assert.equal(result.rows[0].count, count, `Preview wrote to ${table}`);
-  }
+  assert.deepEqual(await persisted(workspace), before, 'Preview leaves notes, mappings and audit unchanged');
   assert.equal((await send(csv, 'import')).status, 409);
   assert.equal((await send(csv.replace('Old contact note', 'Unreviewed'), 'import', previewData.review)).status, 409);
   assert.equal((await send(csv, 'import', previewData.review, { ...a, cookie: b.cookie })).status, 404);
@@ -92,6 +97,27 @@ async function notesRegression(a: Account, b: Account, viewer: Account, companyI
   assert.deepEqual(saved.byTarget[`person:${person.id}`], { created: 2, unchanged: 0, rejected: 2 });
   assert.deepEqual(saved.byTarget[`deal:${deal.id}`], { created: 2, unchanged: 0, rejected: 0 });
   assert.match(saved.outcomes[10].message, /not eligible/);
+  const after = await persisted(workspace);
+  const approved = [
+    ['p', 'person', person.id, 'Old contact note', '2019-01-01T00:00:00.000Z'],
+    ['d', 'deal', deal.id, 'Old deal note', '2019-01-01T00:00:00.000Z'],
+    ['both', 'person', person.id, 'Shared note', '2020-01-01T00:00:00.000Z'],
+    ['both', 'deal', deal.id, 'Shared note', '2020-01-01T00:00:00.000Z'],
+  ] as const;
+  assert.deepEqual(after.mappings.map(row => [row.source_note_id, row.target_type, row.target_id, row.note_id]),
+    approved.map(([source, type, target], index) => [source, type, target, saved.outcomes[index].id]));
+  assert.deepEqual(after.notes.slice(0, before.notes.length), before.notes);
+  assert.deepEqual(after.notes.slice(before.notes.length).map(row => [row.id, row.target_type, row.target_id, row.body, row.created_at.toISOString()]),
+    approved.map(([, type, target, body, timestamp], index) => [saved.outcomes[index].id, type, target, body, timestamp]));
+  assert.deepEqual(after.audit.slice(0, before.audit.length), before.audit);
+  assert.deepEqual(after.audit.slice(before.audit.length).map(row => [row.record_type, row.record_id, row.actor_id, row.version, row.changes]),
+    approved.map(([source, , , , timestamp], index) => ['note', saved.outcomes[index].id, a.userId, 1, {
+      'CSV source note ID': { from: null, to: source }, 'Source timestamp': { from: null, to: timestamp },
+    }]));
+  assert.deepEqual(await persisted(b.workspaceId), otherBefore, 'Mixed commit leaves the other workspace unchanged');
+  assert.equal((await send(csv + '\n"unclosed', 'import', previewData.review)).status, 400);
+  assert.deepEqual(await persisted(workspace), after, 'Malformed commit leaves notes, mappings and audit unchanged');
+  assert.deepEqual(await persisted(b.workspaceId), otherBefore, 'Malformed commit leaves the other workspace unchanged');
   const reloaded = (await (await read('/api/crm')).json()).notes;
   assert.equal(reloaded.length, 6);
   assert.deepEqual(reloaded.filter((note: { targetType: string; targetId: number }) => note.targetType === 'person' && note.targetId === person.id).map((note: { body: string }) => note.body), ['Old contact note', 'Shared note', 'Recent contact']);
@@ -100,6 +126,12 @@ async function notesRegression(a: Account, b: Account, viewer: Account, companyI
   const history = (await (await read(historyPath)).json()).changes;
   assert.equal(history[0].actorEmail, a.email);
   assert.equal(history[0].changes['Source timestamp'].to, '2020-01-01T00:00:00.000Z');
+  const viewerAccess = { ...viewer, workspaceId: workspace };
+  const viewerCrm = await read('/api/crm', viewerAccess);
+  assert.equal(viewerCrm.status, 200);
+  assert.deepEqual((await viewerCrm.json()).notes.map((note: { id: number }) => note.id), before.notes.map(note => note.id));
+  assert.equal((await read(historyPath, viewerAccess)).status, 404);
+  assert.equal((await read(`/api/records/history?type=note&id=${before.notes[0].id}`, viewerAccess)).status, 200);
   assert.equal((await read(historyPath, b)).status, 404);
   assert.equal((await (await read('/api/crm', b)).json()).notes.length, 0);
   const conflict = await (await send(header + `person,${person.id},both,Changed,2020-01-01T00:00:00Z`)).json();
@@ -120,6 +152,42 @@ async function notesRegression(a: Account, b: Account, viewer: Account, companyI
   const replay = await (await send(csv, 'import', previewData.review)).json();
   assert.match(replay.outcomes[2].message, /removed/);
   assert.equal(replay.noteCounts.created, 0);
+
+  const [source, survivor] = (await client.query(
+    "INSERT INTO people (workspace_id, company_id, name) VALUES ($1,$2,'Merge source'), ($1,$2,'Merge survivor') RETURNING id",
+    [workspace, companyId],
+  )).rows;
+  const mergeCsv = (targetId: number) => header + `person,${targetId},merge-note,Note that follows the merge,2021-01-01T00:00:00Z`;
+  const sourcePreview = await (await send(mergeCsv(source.id))).json();
+  const sourceCommit = await send(mergeCsv(source.id), 'import', sourcePreview.review);
+  assert.equal(sourceCommit.status, 200);
+  const sourceReceipt = await sourceCommit.json();
+  assert.deepEqual(sourceReceipt.noteCounts, { created: 1, unchanged: 0, rejected: 0 });
+  const movedId = sourceReceipt.outcomes[0].id;
+  const movedPath = `/api/records/history?type=note&id=${movedId}`;
+  const beforeMerge = await (await read(movedPath)).json();
+  const merge = (action: string, extra = {}) => lifecyclePost(new Request(origin + '/api/records/lifecycle', {
+    method: 'POST', headers: { origin, cookie: a.cookie, 'x-workspace-id': workspace, 'content-type': 'application/json' },
+    body: JSON.stringify({ action, type: 'person', sourceId: source.id, targetId: survivor.id, ...extra }),
+  }));
+  const mergePreview = await merge('previewMerge');
+  assert.equal(mergePreview.status, 200);
+  const { snapshot } = await mergePreview.json();
+  assert.equal((await merge('merge', { snapshot, resolutions: { name: 'target' } })).status, 200);
+  const survivorPreview = await (await send(mergeCsv(survivor.id))).json();
+  const survivorCommit = await send(mergeCsv(survivor.id), 'import', survivorPreview.review);
+  assert.equal(survivorCommit.status, 200);
+  const survivorReceipt = await survivorCommit.json();
+  assert.deepEqual(survivorReceipt.noteCounts, { created: 0, unchanged: 1, rejected: 0 });
+  assert.equal(survivorReceipt.outcomes[0].id, movedId);
+  const merged = (await (await read('/api/crm')).json()).notes;
+  assert.deepEqual(merged.filter((note: { targetType: string; targetId: number }) => note.targetType === 'person' && note.targetId === survivor.id)
+    .map((note: { id: number }) => note.id), [movedId]);
+  assert.deepEqual(await (await read(movedPath)).json(), beforeMerge, 'The merge preserves original import provenance');
+  await client.query('DELETE FROM notes WHERE id=$1', [movedId]);
+  const removed = await (await send(mergeCsv(survivor.id), 'import', survivorPreview.review)).json();
+  assert.deepEqual(removed.noteCounts, { created: 0, unchanged: 1, rejected: 0 });
+  assert.match(removed.outcomes[0].message, /removed/);
 }
 async function main() {
   await client.connect();
@@ -177,8 +245,7 @@ async function main() {
     await notesRegression(a, b, viewer, companyId);
     console.log('CSV checks passed: mapping, malformed and invalid rows, duplicate identities, formula safety, retries, workspace isolation, and Viewer denial.');
   } finally {
-    if (workspaces.length) await client.query('DELETE FROM record_changes WHERE workspace_id = ANY($1::uuid[])', [workspaces]);
-    for (const table of ['tasks', 'notes', 'deals', 'people', 'companies']) if (workspaces.length) await client.query(`DELETE FROM ${table} WHERE workspace_id = ANY($1::uuid[])`, [workspaces]);
+    for (const table of ['crm_record_lifecycle_events', 'record_changes', 'tasks', 'notes', 'deals', 'people', 'companies']) if (workspaces.length) await client.query(`DELETE FROM ${table} WHERE workspace_id = ANY($1::uuid[])`, [workspaces]);
     if (workspaces.length) { await client.query('DELETE FROM crm_memberships WHERE workspace_id = ANY($1::uuid[])', [workspaces]); await client.query('DELETE FROM crm_workspaces WHERE id = ANY($1::uuid[])', [workspaces]); }
     if (users.length) { await client.query('DELETE FROM crm_sessions WHERE user_id = ANY($1::uuid[])', [users]); await client.query('DELETE FROM crm_users WHERE id = ANY($1::uuid[])', [users]); }
     await client.end();

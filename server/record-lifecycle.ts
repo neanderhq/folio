@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, notExists, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { getDb } from './db';
-import { companies, people, deals, dealStageEvents, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordLifecycleEvents } from './schema';
+import { companies, people, deals, dealStageEvents, noteImports, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordLifecycleEvents } from './schema';
 
 export type RecordType = 'company' | 'person' | 'deal';
 export type Resolution = 'source' | 'target';
@@ -202,6 +203,17 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
       if ((target as typeof deals.$inferSelect).stage !== selected.stage) await tx.insert(dealStageEvents).values({ workspaceId, dealId: targetId, fromStage: (target as typeof deals.$inferSelect).stage, toStage: String(selected.stage), lostReason: selected.lostReason as string | null });
     }
     await tx.update(notes).set({ targetId }).where(and(eq(notes.workspaceId, workspaceId), eq(notes.targetType, type), eq(notes.targetId, sourceId)));
+    if (type !== 'company') {
+      const survivor = alias(noteImports, 'survivor_import');
+      // Carry retry markers forward, including those for removed notes. Keep both mappings if they collide.
+      await tx.update(noteImports).set({ targetId }).where(and(
+        eq(noteImports.workspaceId, workspaceId), eq(noteImports.targetType, type), eq(noteImports.targetId, sourceId),
+        notExists(tx.select({ sourceNoteId: survivor.sourceNoteId }).from(survivor).where(and(
+          eq(survivor.workspaceId, workspaceId), eq(survivor.targetType, type), eq(survivor.targetId, targetId),
+          eq(survivor.sourceNoteId, noteImports.sourceNoteId),
+        ))),
+      ));
+    }
     await tx.update(tasks).set({ targetId, version: sql`${tasks.version} + 1` }).where(and(eq(tasks.workspaceId, workspaceId), eq(tasks.targetType, type), eq(tasks.targetId, sourceId)));
     for (const item of preview.byList.values()) {
       if (!item.source) continue;

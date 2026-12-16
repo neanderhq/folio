@@ -7,6 +7,7 @@ import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { CustomFieldError, customLock, saveCustomValues } from '../../../server/custom-fields';
 import { runFollowups } from '../../../server/followups';
 import { activeRecordIds } from '../../../server/record-lifecycle';
+import { ordinaryNote } from '../../../server/note-csv';
 import { checkCrmWriteBudget, CrmWriteBudgetError } from '../../../server/crm-write-budget';
 import { readBodyText } from '../../../server/request-body';
 
@@ -55,7 +56,27 @@ function fail(error: unknown) {
   console.error('CRM request failed', error);
   return NextResponse.json({ error: 'The workspace is unavailable. Check the database and try again.' }, { status: 503 });
 }
-export async function GET(request: Request) { try { const { workspaceId } = await workspaceAccess(request); const db = getDb(); const limit = CRM_COLLECTION_LIMIT + 1; const [c,p,d,n,t] = await Promise.all([db.select().from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).orderBy(companies.name).limit(limit), db.select().from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).orderBy(people.name).limit(limit), db.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).orderBy(deals.createdAt).limit(limit), db.select().from(notes).where(eq(notes.workspaceId, workspaceId)).orderBy(notes.createdAt, notes.id).limit(limit), db.select().from(tasks).where(eq(tasks.workspaceId, workspaceId)).orderBy(tasks.createdAt).limit(limit)]); if ([c,p,d,n,t].some(rows => rows.length > CRM_COLLECTION_LIMIT)) throw new InputError('The workspace has exceeded its 500-record collection limit. Contact the demo owner to reduce the dataset.', 409); const visible = await activeRecordIds(workspaceId); return NextResponse.json({ companies:c, people:p, deals:d, notes:n.filter(item => visible(item.targetType, item.targetId)), tasks:t.filter(item => visible(item.targetType, item.targetId)) }); } catch (e) { return fail(e); } }
+export async function GET(request: Request) {
+  try {
+    const { workspaceId, role } = await workspaceAccess(request);
+    const db = getDb();
+    const limit = CRM_COLLECTION_LIMIT + 1;
+    const [c, p, d, n, t] = await Promise.all([
+      db.select().from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).orderBy(companies.name).limit(limit),
+      db.select().from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).orderBy(people.name).limit(limit),
+      db.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).orderBy(deals.createdAt).limit(limit),
+      db.select().from(notes).where(and(eq(notes.workspaceId, workspaceId), role === 'Viewer' ? ordinaryNote() : undefined)).orderBy(notes.createdAt, notes.id).limit(limit),
+      db.select().from(tasks).where(eq(tasks.workspaceId, workspaceId)).orderBy(tasks.createdAt).limit(limit),
+    ]);
+    if ([c, p, d, n, t].some(rows => rows.length > CRM_COLLECTION_LIMIT)) throw new InputError('The workspace has exceeded its 500-record collection limit. Contact the demo owner to reduce the dataset.', 409);
+    const visible = await activeRecordIds(workspaceId);
+    return NextResponse.json({
+      companies: c, people: p, deals: d,
+      notes: n.filter(item => visible(item.targetType, item.targetId)),
+      tasks: t.filter(item => visible(item.targetType, item.targetId)),
+    });
+  } catch (error) { return fail(error); }
+}
 export async function POST(request: Request) { try {
   sameOrigin(request); const { workspaceId, user } = await workspaceAccess(request, true); checkCrmWriteBudget(workspaceId);
   const b = await bodyOf(request);
