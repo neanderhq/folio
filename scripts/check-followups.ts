@@ -5,7 +5,7 @@ import { GET as authGet, POST as authPost } from './support/auth-fixture';
 import { GET as crmGet, POST as crmPost, PATCH as crmPatch } from '../app/api/crm/route';
 import { GET as ruleGet, POST as rulePost } from '../app/api/followups/route';
 import { GET as inboxGet } from '../app/api/productivity/route';
-import { GET as fieldsGet, PATCH as fieldsPatch, POST as fieldsPost } from '../app/api/custom-fields/route';
+import { GET as fieldsGet, PATCH as fieldsPatch, POST as fieldsPost, PUT as fieldsPut } from '../app/api/custom-fields/route';
 import { POST as lifecyclePost } from '../app/api/records/lifecycle/route';
 import { dueDate } from '../server/followups';
 const db = new Client({ connectionString: process.env.DATABASE_URL });
@@ -47,7 +47,6 @@ async function main() {
   assert.deepEqual((await call(fieldsGet, m)).data.stageRequirements.Proposal, config.fieldKeys);
   assert.deepEqual((await call(fieldsGet, outsider)).data.stageRequirements, {});
 
-  const transition = { type: 'deal', id: deal.id, version: deal.version, stage: 'Proposal' };
   const eventCount = async () => (await db.query('select count(*) from deal_stage_events where deal_id=$1', [deal.id])).rows[0].count;
   const initialEvents = Number(await eventCount());
   const merge = { type: 'deal', sourceId: earlierProposal.data.id, targetId: deal.id };
@@ -56,7 +55,14 @@ async function main() {
   const rejectedMerge = await call(lifecyclePost, admin, { ...merge, action: 'merge', snapshot: preview.data.snapshot,
     resolutions: { name: 'target', stage: 'source' } });
   assert.equal(rejectedMerge.status, 422);
-  const rejected = await call(crmPatch, m, { ...transition, valueCents: 0 }, 'PATCH');
+  const seed = await call(fieldsPut, m, { objectType: 'deal', recordId: deal.id, version: deal.version, values: { [fieldId]: false } }, 'PUT');
+  assert.equal(seed.status, 200);
+  deal = { ...deal, version: seed.data.version };
+  const transition = { type: 'deal', id: deal.id, version: deal.version, stage: 'Proposal' };
+  const qualificationValue = async () => (await call(fieldsGet, m)).data.values.find(
+    (row: { fieldId: string; recordId: number }) => row.fieldId === fieldId && row.recordId === deal.id)?.value;
+  assert.equal(await qualificationValue(), false);
+  const rejected = await call(crmPatch, m, { ...transition, valueCents: 0, customValues: { [fieldId]: null } }, 'PATCH');
   assert.equal(rejected.status, 422);
   assert.deepEqual(rejected.data.missingStageFields, ['Qualified']);
   const unchanged = (await call(crmGet, m)).data;
@@ -64,6 +70,7 @@ async function main() {
   assert.ok(unchanged.deals.some((row: { id: number }) => row.id === earlierProposal.data.id));
   assert.equal(unchanged.tasks.length, 0);
   assert.equal(Number(await eventCount()), initialEvents);
+  assert.equal(await qualificationValue(), false, 'A rejected move rolls back the submitted field clear');
   const correction = { ...transition, valueCents: 0, customValues: { [fieldId]: false } };
   assert.equal((await call(crmPatch, v, correction, 'PATCH')).status, 403);
   assert.equal((await call(crmPatch, outsider, correction, 'PATCH')).status, 404);
@@ -72,7 +79,7 @@ async function main() {
   deal = moved.data;
   assert.equal(deal.valueCents, 0);
   assert.equal(Number(await eventCount()), initialEvents + 1);
-  assert.ok((await call(fieldsGet, m)).data.values.some((row: { fieldId: string; recordId: number; value: unknown }) => row.fieldId === fieldId && row.recordId === deal.id && row.value === false));
+  assert.equal(await qualificationValue(), false);
   let snapshot=(await call(crmGet,admin)).data;let generated=snapshot.tasks.filter((t:any)=>t.targetId===deal.id);assert.equal(generated.length,1);assert.equal(generated[0].assigneeId,member.user);assert.equal(generated[0].dueDate,dueDate(new Date(),'Asia/Kolkata',2));
   // Actor/self assignment suppresses a notice; changing as Admin for a second entry creates one recipient notice.
   assert.equal((await call(inboxGet,m)).data.notifications.filter((n:any)=>n.taskId===generated[0].id).length,0);

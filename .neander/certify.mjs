@@ -13,13 +13,50 @@ async function request(path, expected, method = 'GET', body) {
   const headers = { Origin: origin.origin };
   if (cookie) headers.Cookie = cookie;
   if (workspaceId) headers['X-Workspace-Id'] = workspaceId;
-  if (body) headers['Content-Type'] = 'application/json';
+  const multipart = body instanceof FormData;
+  if (body && !multipart) headers['Content-Type'] = 'application/json';
   const response = await fetch(new URL(path, origin), {
-    method, headers, body: JSON.stringify(body), redirect: 'error',
+    method, headers, body: multipart ? body : JSON.stringify(body), redirect: 'error',
     signal: AbortSignal.timeout(20_000),
   });
   assert.equal(response.status, expected, `${method} ${path}`);
   return response;
+}
+
+async function checkStageRoles(settings, transition, asMember) {
+  const address = `folio-stage-${run}@${email.split('@')[1]}`;
+  const credentials = { address, password: randomUUID() + 'aA1!' };
+  const inbox = await mail('/accounts', 201, { method: 'POST', body: credentials });
+  const { token } = await mail('/token', 200, { method: 'POST', body: credentials });
+  const adminCookie = cookie;
+  try {
+    const invitation = await (await request('/api/invitations', 201, 'POST', { action: 'invite', email: address, role: 'Member' })).json();
+    const invite = new URL(invitation.inviteUrl);
+    assert.equal(invite.origin, origin.origin);
+    const inviteToken = invite.searchParams.get('invite');
+    assert.ok(inviteToken, 'Member invitation has an acceptance token');
+    cookie = undefined;
+    const memberCookie = await verifiedSession(address, token);
+    cookie = memberCookie;
+    await request('/api/crm', 404);
+    await request('/api/invitations', 200, 'POST', { action: 'accept', token: inviteToken });
+    const readRole = async () => (await (await request('/api/auth', 200)).json()).workspaces.find(item => item.id === workspaceId)?.role;
+    assert.equal(await readRole(), 'Member');
+    await request('/api/custom-fields', 403, 'PATCH', settings);
+    const moved = await asMember();
+    cookie = adminCookie;
+    await request('/api/auth', 200, 'POST', { action: 'setMember', email: address, role: 'Viewer' });
+    cookie = memberCookie;
+    assert.equal(await readRole(), 'Viewer');
+    await request('/api/crm', 200);
+    await request('/api/custom-fields', 403, 'PATCH', settings);
+    await request('/api/crm', 403, 'PATCH', { ...transition, version: moved.version, stage: 'Discovery' });
+    await request('/api/auth', 200, 'POST', { action: 'logout' });
+    return moved;
+  } finally {
+    cookie = adminCookie;
+    await mail('/accounts/' + encodeURIComponent(inbox.id), 204, { token, method: 'DELETE' });
+  }
 }
 
 const ready = await request('/ready', 200);
@@ -35,7 +72,6 @@ const workspaceName = 'Folio staging certification ' + run;
 const email = process.env.NEANDER_CERTIFICATION_INBOX;
 const mailToken = process.env.NEANDER_CERTIFICATION_MAIL_TOKEN;
 assert.ok(email && mailToken, 'Disposable certification inbox required');
-const password = randomUUID() + 'aA1!';
 const config = await (await request('/api/auth/config', 200)).json();
 assert.ok(config.configured && !config.emulatorUrl, 'Actual native hosted authentication required');
 async function native(operation, values) {
@@ -46,33 +82,46 @@ async function native(operation, values) {
   assert.equal(response.status, 200, 'Native account operation must succeed');
   return response.json();
 }
-const signup = await native('signUp', { email, password, returnSecureToken: true });
-await request('/api/account-email', 200, 'POST', { purpose: 'verify', idToken: signup.idToken });
-const mail = async path => {
-  const response = await fetch(new URL(path, 'https://api.mail.tm'), { headers: { Authorization: 'Bearer ' + mailToken }, signal: AbortSignal.timeout(20_000) });
-  assert.equal(response.status, 200, 'Read the scoped disposable inbox'); return response.json();
-};
-let code;
-const deadline = Date.now() + 300_000;
-while (!code && Date.now() < deadline) {
-  const list = await mail('/messages');
-  for (const item of list['hydra:member'] || []) {
-    if (item.subject !== 'Verify your email for Folio') continue;
-    const message = await mail('/messages/' + encodeURIComponent(item.id));
-    assert.ok(message.text && message.html?.length, 'Actual received HTML and plain-text alternatives');
-    for (const raw of message.text.match(/https?:\/\/[^\s]+/g) || []) {
-      const action = new URL(raw);
-      if (action.origin === origin.origin && action.pathname === '/auth/action' && action.searchParams.get('mode') === 'verifyEmail') code = action.searchParams.get('oobCode');
-    }
-  }
-  if (!code) await new Promise(resolve => setTimeout(resolve, 5000));
+async function mail(path, expected, { token, method = 'GET', body } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (body) headers['Content-Type'] = 'application/json';
+  const response = await fetch(new URL(path, 'https://api.mail.tm'), {
+    method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+  });
+  assert.equal(response.status, expected, 'Disposable certification inbox operation');
+  return expected === 204 ? undefined : response.json();
 }
-assert.ok(code, 'Receive Folio verification email at the configured app origin');
-await native('update', { oobCode: code });
-const signedIn = await native('signInWithPassword', { email, password, returnSecureToken: true });
-const registration = await request('/api/auth', 200, 'POST', { action: 'session', idToken: signedIn.idToken });
-cookie = registration.headers.getSetCookie()[0]?.split(';', 1)[0];
-assert.ok(cookie?.startsWith('ledger_session='), 'Verified native identity must establish an app session');
+
+async function verifiedSession(address, token) {
+  const password = randomUUID() + 'aA1!';
+  const signup = await native('signUp', { email: address, password, returnSecureToken: true });
+  await request('/api/account-email', 200, 'POST', { purpose: 'verify', idToken: signup.idToken });
+  let code;
+  const deadline = Date.now() + 300_000;
+  while (!code && Date.now() < deadline) {
+    const list = await mail('/messages', 200, { token });
+    for (const item of list['hydra:member'] || []) {
+      if (item.subject !== 'Verify your email for Folio') continue;
+      const message = await mail('/messages/' + encodeURIComponent(item.id), 200, { token });
+      assert.ok(message.text && message.html?.length, 'Actual received HTML and plain-text alternatives');
+      for (const raw of message.text.match(/https?:\/\/[^\s]+/g) || []) {
+        const action = new URL(raw);
+        if (action.origin === origin.origin && action.pathname === '/auth/action' && action.searchParams.get('mode') === 'verifyEmail') code = action.searchParams.get('oobCode');
+      }
+    }
+    if (!code) await new Promise(resolve => setTimeout(resolve, 5000));
+  }
+  assert.ok(code, 'Receive Folio verification email at the configured app origin');
+  await native('update', { oobCode: code });
+  const signedIn = await native('signInWithPassword', { email: address, password, returnSecureToken: true });
+  const registration = await request('/api/auth', 200, 'POST', { action: 'session', idToken: signedIn.idToken });
+  const sessionCookie = registration.headers.getSetCookie()[0]?.split(';', 1)[0];
+  assert.ok(sessionCookie?.startsWith('ledger_session='), 'Verified native identity must establish an app session');
+  return sessionCookie;
+}
+
+cookie = await verifiedSession(email, mailToken);
 const created = await (await request('/api/auth', 201, 'POST', { action: 'createWorkspace', name: workspaceName })).json();
 workspaceId = created.workspace.id;
 
@@ -106,7 +155,8 @@ try {
     objectType: 'deal', kind: 'checkbox', name: 'Qualification confirmed', required: false, unique: false,
   })).json();
   const fieldKeys = ['valueCents', qualification.id];
-  await request('/api/custom-fields', 200, 'PATCH', { action: 'stageRequirements', stage: 'Proposal', fieldKeys });
+  const settings = { action: 'stageRequirements', stage: 'Proposal', fieldKeys };
+  await request('/api/custom-fields', 200, 'PATCH', settings);
   await request('/api/followups', 200, 'POST', {
     name: 'Proposal next step', stage: 'Proposal', title: 'Review proposal', assigneeId: profile.user.id,
     offsetDays: 2, timeZone: 'UTC', enabled: true,
@@ -117,17 +167,20 @@ try {
   const history = async () => (await (await request('/api/deals/history?dealId=' + gated.id, 200)).json()).events;
   const beforeEvents = await history();
   const transition = { type: 'deal', id: gated.id, version: gated.version, stage: 'Proposal', valueCents: 0 };
-  const invalid = await crm(422, 'PATCH', transition);
-  assert.deepEqual(invalid.missingStageFields, ['Qualification confirmed'], 'Report the missing field and accept a zero expected value');
   const readDeal = async () => (await crm(200)).deals.find(deal => deal.id === gated.id);
   const readTasks = async () => (await crm(200)).tasks.filter(task => task.targetType === 'deal' && task.targetId === gated.id);
-  assert.deepEqual(await readDeal(), gated, 'Rejected transition preserves the persisted deal');
-  assert.deepEqual(await history(), beforeEvents, 'Rejected transition writes no stage history');
-  assert.deepEqual(await readTasks(), [], 'Rejected transition creates no follow-up');
   const correction = { ...transition, customValues: { [qualification.id]: false } };
-  const moved = await crm(200, 'PATCH', correction);
-  await crm(409, 'PATCH', correction);
-  await crm(200, 'PATCH', { ...correction, version: moved.version });
+  const moved = await checkStageRoles(settings, transition, async () => {
+    const invalid = await crm(422, 'PATCH', transition);
+    assert.deepEqual(invalid.missingStageFields, ['Qualification confirmed'], 'Report the missing field and accept a zero expected value');
+    assert.deepEqual(await readDeal(), gated, 'Rejected Member transition preserves the persisted deal');
+    assert.deepEqual(await history(), beforeEvents, 'Rejected transition writes no stage history');
+    assert.deepEqual(await readTasks(), [], 'Rejected transition creates no follow-up');
+    const saved = await crm(200, 'PATCH', correction);
+    await crm(409, 'PATCH', correction);
+    await crm(200, 'PATCH', { ...correction, version: saved.version });
+    return saved;
+  });
   assert.deepEqual(await readDeal(), moved, 'Corrected deal persists unchanged after retry');
   const events = await history();
   assert.equal(events.length, beforeEvents.length + 1);
@@ -175,6 +228,10 @@ try {
     workspaceId = workspace.id;
   }
   if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
+    const closure = await (await request('/api/custom-fields', 201, 'POST', {
+      objectType: 'deal', kind: 'text', name: 'Closure qualification', required: false, unique: false,
+    })).json();
+    await request('/api/custom-fields', 200, 'PATCH', { action: 'stageRequirements', stage: 'Lost', fieldKeys: [closure.id] });
     const person = await crm(201, 'POST', { type: 'person', name: 'Fictional browser prospect', companyId: company.id });
     const supportModule = '/clone-browser.mjs';
     const { checkHostedIntake } = await import(supportModule);

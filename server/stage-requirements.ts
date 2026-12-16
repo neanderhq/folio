@@ -20,7 +20,7 @@ export async function checkStageRequirements(tx: Tx, workspaceId: string, dealId
     .where(and(eq(dealStageRequirements.workspaceId, workspaceId), eq(dealStageRequirements.stage, stage)));
   if (!rule?.fieldKeys.length) return;
   const required = new Set(rule.fieldKeys);
-  const missing = Object.entries(dealFields)
+  const missing: string[] = Object.entries(dealFields)
     .filter(([key]) => required.has(key) && !hasDealValue(deal[key])).map(([, label]) => label);
   const fields = await tx.select({ id: customFields.id, name: customFields.name, value: customValues.value })
     .from(customFields).leftJoin(customValues, and(eq(customValues.workspaceId, workspaceId),

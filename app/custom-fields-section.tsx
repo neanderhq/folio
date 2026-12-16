@@ -1,6 +1,6 @@
 'use client';
 import { AppButton, AppInput, AppTextarea } from "./controls";
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Dialog } from './workspace-ui';
 import { AttioButton } from '../src/neander-design-pack/attio/2.0.0/AttioBlocks';
 import { CUSTOM_KINDS, type CustomKind, type CustomValue } from '../shared/custom-fields';
@@ -59,28 +59,30 @@ export function CreationFields({ type, fields, values, change }: { type: Field['
 export function CustomRecordFields({ type, id, version, workspaceId, data, canWrite, onSaved }: { type: Field['objectType']; id: number; version: number; workspaceId: string; data: FieldData; canWrite: boolean; onSaved: () => Promise<void> }) {
   const fields = data.fields.filter(field => field.objectType === type);
   const current = Object.fromEntries(data.values.filter(value => value.recordId === id && fields.some(field => field.id === value.fieldId)).map(value => [value.fieldId, value.value]));
-  const [draft, setDraft] = useState<Record<string, string | boolean | number | null>>(current);
-  const [baseVersion, setBaseVersion] = useState(version);
+  const [draft, setDraft] = useState<Record<string, string | boolean>>({});
+  const [baseVersion, setBaseVersion] = useState<number | null>(null);
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState(false);
-  useEffect(() => { setBaseVersion(version); }, [version]);
+  const edited = fields.filter(field => !field.archivedAt && Object.hasOwn(draft, field.id));
   async function save(event: FormEvent) {
-    event.preventDefault(); setPending(true); setMessage('');
+    event.preventDefault();
+    if (!canWrite || pending || !edited.length) return;
+    setPending(true); setMessage('');
     const values: Record<string, CustomValue | null> = {};
-    for (const field of fields.filter(field => !field.archivedAt)) {
-      const raw = draft[field.id] ?? null;
-      if (field.kind === 'number' && raw !== null && raw !== '' && !Number.isFinite(Number(raw))) { setMessage(`${field.name} needs a valid number.`); setPending(false); return; }
-      values[field.id] = field.kind === 'number' ? raw === null || raw === '' ? null : Number(raw) : field.kind === 'checkbox' ? raw === true : raw === '' ? null : raw as CustomValue | null;
+    for (const field of edited) {
+      const raw = draft[field.id];
+      if (field.kind === 'number' && raw !== '' && !Number.isFinite(Number(raw))) { setMessage(`${field.name} needs a valid number.`); setPending(false); return; }
+      values[field.id] = raw === '' ? null : field.kind === 'number' ? Number(raw) : raw;
     }
     try {
-      const response = await fetch('/api/custom-fields', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'x-workspace-id': workspaceId }, body: JSON.stringify({ objectType: type, recordId: id, version: baseVersion, values }) });
+      const response = await fetch('/api/custom-fields', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'x-workspace-id': workspaceId }, body: JSON.stringify({ objectType: type, recordId: id, version: baseVersion ?? version, values }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not save custom fields.');
-      setBaseVersion(result.version); await onSaved(); setMessage('Custom fields saved.');
+      await onSaved(); setDraft({}); setBaseVersion(null); setMessage('Custom fields saved.');
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not save custom fields.'); }
     finally { setPending(false); }
   }
-  return <section className="custom-record-fields"><h3>Custom fields</h3>{!fields.length && <p className="muted">No custom fields for this record type yet.</p>}{fields.length > 0 && <form onSubmit={save}>{fields.map(field => <label className="field" key={field.id}>{field.name}{field.required ? ' · required' : ''}{field.archivedAt ? ' · archived' : ''}{fieldInput(field, draft[field.id] ?? current[field.id] ?? null, value => { setDraft(old => ({ ...old, [field.id]: value })); setMessage(''); }, !canWrite || !!field.archivedAt || pending)}</label>)}{canWrite && fields.some(field => !field.archivedAt) && <AppButton className="primary" disabled={pending}>{pending ? 'Saving…' : 'Save custom fields'}</AppButton>}</form>}{message && <p role="status">{message}</p>}{message.includes('changed since') && <AppButton className="textlink" onClick={async () => { await onSaved(); setMessage('Latest version loaded. Review your draft before saving again.'); }}>Load latest version, keep draft</AppButton>}</section>;
+  return <section className="custom-record-fields"><h3>Custom fields</h3>{!fields.length && <p className="muted">No custom fields for this record type yet.</p>}{fields.length > 0 && <form onSubmit={save}>{fields.map(field => <label className="field" key={field.id}>{field.name}{field.required ? ' · required' : ''}{field.archivedAt ? ' · archived' : ''}{fieldInput(field, draft[field.id] ?? current[field.id] ?? null, value => { setBaseVersion(old => old ?? version); setDraft(old => ({ ...old, [field.id]: value })); setMessage(''); }, !canWrite || !!field.archivedAt || pending)}</label>)}{canWrite && fields.some(field => !field.archivedAt) && <AppButton className="primary" disabled={pending || !edited.length}>{pending ? 'Saving…' : 'Save custom fields'}</AppButton>}</form>}{message && <p role="status">{message}</p>}{message.includes('changed since') && <AppButton className="textlink" onClick={async () => { await onSaved(); setBaseVersion(null); setMessage('Latest version loaded. Review your draft before saving again.'); }}>Load latest version, keep draft</AppButton>}</section>;
 }
 export default function CustomFieldsSection({ workspaceId, role, data, onSaved }: { workspaceId: string; role: string; data: FieldData; onSaved: () => Promise<void> }) {
   const [creating,setCreating]=useState(false);

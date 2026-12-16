@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { getDb } from './db';
+import { customLock } from './custom-fields';
 import type { Role } from './auth';
 import { visibleToRole } from './record-visibility';
-import { customLock } from './custom-fields';
-import { checkStageRequirements } from './stage-requirements';
 import { companies, people, deals, dealStageEvents, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordLifecycleEvents, leadIntakes, memberships } from './schema';
+
+import { checkStageRequirements } from './stage-requirements';
 
 export type RecordType = 'company' | 'person' | 'deal';
 export type Resolution = 'source' | 'target';
@@ -165,7 +166,7 @@ export async function restoreRecord(workspaceId: string, userId: string, type: R
 export async function mergeRecords(workspaceId: string, userId: string, type: RecordType, sourceId: number, targetId: number, snapshot: string, resolutions: Record<string, Resolution>) {
   return getDb().transaction(async tx => {
     await tx.execute(lock(workspaceId));
-    if (type === 'deal') await tx.execute(customLock(workspaceId));
+    await tx.execute(customLock(workspaceId));
     const preview = await previewMerge(tx, workspaceId, userId, type, sourceId, targetId);
     if (preview.snapshot !== snapshot) throw new LifecycleError('These records changed. Review a fresh merge preview.', 409);
     const conflictKeys = new Set(preview.conflicts.map(conflict => conflict.key));
