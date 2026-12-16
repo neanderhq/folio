@@ -100,6 +100,68 @@ try {
   } finally {
     await request('/api/crm', 200, 'DELETE', { type: 'note', id: note.id, version: note.version });
   }
+  const crm = async () => (await request('/api/crm', 200)).json();
+  const batchPath = '/api/crm?view=stage-batch';
+  const batch = async body => (await request(batchPath, 200, 'PATCH', body)).json();
+  const latest = async () => (await (await request(batchPath, 200)).json()).receipt;
+  const person = await (await request('/api/crm', 201, 'POST', {
+    type: 'person', name: 'Fictional certification contact', companyId: company.id,
+  })).json();
+  const newDeal = async name => {
+    const { id, version } = await (await request('/api/crm', 201, 'POST', {
+      type: 'deal', name, companyId: company.id, personId: person.id,
+      stage: 'Lead', owner: 'Fictional owner', valueCents: 0,
+    })).json();
+    return { id, version };
+  };
+  const moved = await newDeal('Certification batch first');
+  const alsoMoved = await newDeal('Certification batch second');
+  const stale = await newDeal('Certification batch stale');
+  const invalid = await newDeal('Certification batch invalid');
+  const unrelated = await newDeal('Certification unrelated');
+  const title = 'Fictional batch follow-up';
+  await request('/api/followups', 200, 'POST', {
+    name: title, stage: 'Lost', title, assigneeId: profile.user.id, offsetDays: 1, timeZone: 'UTC', enabled: true,
+  });
+  const selected = [moved, alsoMoved, stale, invalid];
+  const records = selected.map((row, i) => ({ ...row, lostReason: i === 3 ? '' : 'Fictional project ended' }));
+  const history = async row => (await (await request('/api/deals/history?dealId=' + row.id, 200)).json()).events;
+  const before = await crm();
+  const histories = await Promise.all([...selected, unrelated].map(history));
+  const preview = await batch({ mode: 'preview', stage: 'Lost', records });
+  assert.deepEqual(preview.results.map(row => row.status), ['ready', 'ready', 'ready', 'blocked']);
+  assert.match(preview.results[3].message, /Lost reason/);
+  assert.deepEqual(await crm(), before);
+  assert.deepEqual(await Promise.all([...selected, unrelated].map(history)), histories);
+  assert.equal(await latest(), null);
+  await request('/api/crm', 200, 'PATCH', { type: 'deal', ...stale, owner: 'Changed after preview' });
+
+  const confirmation = {
+    mode: 'confirm', stage: 'Lost', batchId: randomUUID(),
+    records: records.map((row, index) => ({ ...row, approved: preview.results[index].status === 'ready' })),
+  };
+  const receipt = await batch(confirmation);
+  assert.deepEqual(receipt.results.map(row => row.status), ['moved', 'moved', 'blocked', 'blocked']);
+  assert.match(receipt.results[2].message, /changed since/);
+  assert.match(receipt.results[3].message, /Lost reason/);
+  assert.deepEqual(await batch(confirmation), receipt);
+  assert.deepEqual(await latest(), receipt);
+  const after = await crm();
+  for (const [i, row] of [moved, alsoMoved].entries()) {
+    const saved = after.deals.find(item => item.id === row.id);
+    assert.equal(saved.stage, 'Lost');
+    assert.equal(saved.version, row.version + 1);
+    assert.equal(saved.lostReason, records[i].lostReason);
+    assert.equal(after.tasks.filter(task => task.targetType === 'deal' && task.targetId === row.id && task.title === title).length, 1);
+    const events = await history(row);
+    assert.equal(events.length, histories[i].length + 1);
+    assert.equal(events.at(-1).toStage, 'Lost');
+  }
+  assert.deepEqual(after.deals.find(row => row.id === unrelated.id), before.deals.find(row => row.id === unrelated.id));
+  assert.deepEqual(after.deals.find(row => row.id === invalid.id), before.deals.find(row => row.id === invalid.id));
+  assert.equal(after.deals.find(row => row.id === stale.id).stage, 'Lead');
+  assert.deepEqual(await Promise.all([stale, invalid, unrelated].map(history)), histories.slice(2));
+  reference += `; stage batch:${receipt.batchId} (read-only preview, two Lost moves with follow-ups, stale and invalid rows, stable replay and saved results)`;
 } finally {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
 }
