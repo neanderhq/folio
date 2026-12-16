@@ -365,6 +365,9 @@ p{line-height:1.6}
 .table-stage{display:flex;align-items:center;gap:6px}
 .table-stage .textlink{font-size:10px}
 .batch-deal-name{display:inline-flex;align-items:center;gap:8px;max-width:100%}
+.batch-deal-name:has(.batch-deal-reference) .record-name{min-width:0}
+.batch-deal-name:has(.batch-deal-reference) .record-name strong{overflow:hidden;text-overflow:ellipsis}
+.batch-deal-reference{flex:none;white-space:nowrap}
 .batch-stage-toolbar,.batch-stage-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .batch-stage-toolbar{padding:6px 20px;border-bottom:1px solid var(--border);font-size:12px}
 .batch-stage-form,.batch-stage-results{display:grid;gap:12px}

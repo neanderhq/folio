@@ -17,6 +17,7 @@ overrides:
   '@opentelemetry/core@<2.8.0': 2.8.0
   minimatch@>=7.0.0 <11.0.1: 11.0.10
   glob@>=9.0.0 <14.0.6: 14.0.6
+  semver@>=7.0.0 <7.8.6: 7.8.6
 
 importers:
 
@@ -4456,11 +4457,6 @@ packages:
     resolution: {integrity: sha512-GYrCADwpu6yV5OAvchkQ27Z5wwMxWAEMg5NNWjyHh/5DboFFqbdbvYNIvZouQpxXyeMPoTOh0vdPYKlf0ZswdQ==}
     hasBin: true
 
-  semver@7.8.5:
-    resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
-    engines: {node: '>=10'}
-    hasBin: true
-
   semver@7.8.6:
     resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
@@ -7948,7 +7944,7 @@ snapshots:
       promise-breaker: 6.0.0
       qs: 6.17.1
       raw-body: 2.5.3
-      semver: 7.8.5
+      semver: 7.8.6
     transitivePeerDependencies:
       - supports-color
 
@@ -8176,7 +8172,7 @@ snapshots:
       portfinder: 1.0.38(supports-color@7.2.0)
       progress: 2.0.3
       retry: 0.13.1
-      semver: 7.8.5
+      semver: 7.8.6
       sql-formatter: 15.10.0
       stream-chain: 4.4.2
       stream-json: 3.9.0
@@ -8705,7 +8701,7 @@ snapshots:
       lodash.isstring: 4.0.1
       lodash.once: 4.1.1
       ms: 2.1.3
-      semver: 7.8.5
+      semver: 7.8.6
 
   jwa@2.0.1:
     dependencies:
@@ -9024,7 +9020,7 @@ snapshots:
       graceful-fs: 4.2.12
       nopt: 10.0.1
       proc-log: 7.0.0
-      semver: 7.8.5
+      semver: 7.8.6
       tar: 8.0.4
       tinyglobby: 0.2.17
       undici: 8.14.0
@@ -9489,10 +9485,7 @@ snapshots:
 
   semver@6.3.2: {}
 
-  semver@7.8.5: {}
-
-  semver@7.8.6:
-    optional: true
+  semver@7.8.6: {}
 
   send@0.19.2(supports-color@7.2.0):
     dependencies:
@@ -9907,7 +9900,7 @@ snapshots:
       pupa: 2.1.1
       registry-auth-token: 5.1.1
       registry-url: 5.1.0
-      semver: 7.8.5
+      semver: 7.8.6
       semver-diff: 3.1.1
       xdg-basedir: 4.0.0
     transitivePeerDependencies:

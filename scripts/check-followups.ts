@@ -54,12 +54,13 @@ async function main() {
   await call(authPost,admin,{action:'setMember',email:member.email,role:'Member'});
   created=await call(rulePost,admin,{...rule,title:'Force fault '+tag});assert.equal(created.status,200);rule=created.data.rule;
   assert.equal((await call(rulePost,admin,{...rule,version:1})).status,409);
-  // Actual PostgreSQL task failure proves rollback, rather than merely mocking an expected error.
-  await db.query(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.title LIKE 'Force fault %' THEN RAISE EXCEPTION 'fictional task insert failure'; END IF; RETURN NEW; END $$`);
-  await db.query(`CREATE TRIGGER ${trigger} BEFORE INSERT ON tasks FOR EACH ROW EXECUTE FUNCTION ${trigger}()`);
+  // Raise a real PostgreSQL error only for a fixture deal, leaving other inserts untouched.
+  const failTaskInsertFor = (dealId: number) => db.query(`CREATE TRIGGER ${trigger} BEFORE INSERT ON tasks FOR EACH ROW WHEN (NEW.target_type = 'deal' AND NEW.target_id = ${dealId}) EXECUTE FUNCTION ${trigger}()`);
+  await db.query(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fictional task insert failure'; END $$`);
+  await failTaskInsertFor(deal.id);
   assert.equal((await call(crmPatch,admin,{type:'deal',id:deal.id,version:deal.version,stage:'Proposal'},'PATCH')).status,503);
   assert.equal((await call(ruleGet,admin)).data.history.length,2);assert.equal((await call(crmGet,admin)).data.deals.find((d:any)=>d.id===deal.id).version,deal.version);
-  await db.query(`DROP TRIGGER ${trigger} ON tasks`);await db.query(`DROP FUNCTION ${trigger}()`);
+  await db.query(`DROP TRIGGER ${trigger} ON tasks`);
   rule=(await call(rulePost,admin,{...rule,title:'Recovered follow-up'})).data.rule;
   deal=(await call(crmPatch,admin,{type:'deal',id:deal.id,version:deal.version,stage:'Proposal'},'PATCH')).data;
   assert.equal((await call(ruleGet,admin)).data.history.length,3);
@@ -91,20 +92,27 @@ async function main() {
   assert.equal((await batch(m, { ...previewBody, records:[first, first] })).status, 400);
   assert.equal((await batch(m, { ...previewBody, records:Array.from({ length:21 }, (_, i) => ({ id:i+1, version:1 })) })).status, 400);
   const before = (await call(crmGet, m)).data;
-  const stageHistory = () => db.query('select deal_id, to_stage, lost_reason from deal_stage_events where workspace_id=$1 order by id', [admin.workspace]).then(result => result.rows);
+  const stageHistory = (workspace = admin.workspace) => db.query('select deal_id, to_stage, lost_reason from deal_stage_events where workspace_id=$1 order by id', [workspace]).then(result => result.rows);
+  const dealState = (data: {deals: {id:number}[]; tasks: {targetType:string;targetId:number;title:string}[]}, id: number) => ({
+   deal: data.deals.find(deal => deal.id === id),
+   tasks: data.tasks.filter(task => task.targetType === 'deal' && task.targetId === id),
+  });
+  const foreignBefore = (await call(crmGet, outsider)).data;
+  const foreignHistory = await stageHistory(outsider.workspace);
   const beforeHistory = await stageHistory();
   const preview = await batch(m, previewBody);
   assert.equal(preview.status, 200);
   assert.deepEqual(preview.data.results.map((result:{ status:string })=>result.status), ['eligible','eligible','eligible','blocked','blocked']);
   assert.match(preview.data.results[3].message, /Lost reason/);
-  assert.equal(preview.data.results[4].name, undefined);
+  const foreignResult = { id:foreign.id, status:'blocked', message:'The record was not found.' };
+  assert.deepEqual(preview.data.results[4], foreignResult);
   assert.deepEqual((await call(crmGet, m)).data, before);
   assert.deepEqual(await stageHistory(), beforeHistory);
   assert.equal((await latest(m)).data.receipt, null);
   assert.equal((await call(crmPatch, admin, { type:'deal', ...stale, owner:'New owner' }, 'PATCH')).status, 200);
 
   const confirmBody = { ...previewBody, mode:'confirm', batchId:randomUUID(),
-   records: records.map((record, i) => ({ ...record, approved: i < 3 })) };
+   records: records.map(record => ({ ...record, approved:true })) };
   assert.equal((await batch(v, confirmBody)).status, 403);
   const [confirmed, replayed] = await Promise.all([batch(m, confirmBody), batch(m, confirmBody)]);
   assert.equal(confirmed.status, 200);
@@ -113,6 +121,7 @@ async function main() {
   assert.deepEqual(confirmed.data.results.map((result:{ status:string })=>result.status), ['moved','moved','blocked','blocked','blocked']);
   assert.match(confirmed.data.results[2].message, /changed since/);
   assert.match(confirmed.data.results[3].message, /Lost reason/);
+  assert.deepEqual(confirmed.data.results[4], foreignResult);
   assert.deepEqual((await latest(m)).data.receipt, confirmed.data);
   assert.equal((await latest(admin)).data.receipt, null);
   assert.equal((await latest(v)).status, 403);
@@ -123,12 +132,50 @@ async function main() {
   ]);
   const after = (await call(crmGet, m)).data;
   for (const row of [stale, invalid, unrelated]) assert.equal(after.deals.find((d:{id:number})=>d.id===row.id).stage, 'Lead');
-  assert.equal((await call(crmGet, outsider)).data.deals.find((d:{id:number})=>d.id===foreign.id).stage, 'Lead');
+  assert.deepEqual(dealState(after, invalid.id), dealState(before, invalid.id));
+  assert.deepEqual((await call(crmGet, outsider)).data, foreignBefore);
+  assert.deepEqual(await stageHistory(outsider.workspace), foreignHistory);
   for (const row of [first, second]) {
    assert.equal(after.tasks.filter((task:{title:string;targetId:number})=>task.title===input.title&&task.targetId===row.id).length, 1);
   }
+
+  const faulted = await createDeal('Batch task insert fault'), peer = await createDeal('Batch peer after fault');
+  const faultRecords = [faulted, peer].map(record => ({ ...record, lostReason:'Timing', approved:true }));
+  const faultPreview = await batch(m, { ...previewBody, records:faultRecords });
+  assert.equal(faultPreview.status, 200);
+  assert.deepEqual(faultPreview.data.results.map((result:{status:string})=>result.status), ['eligible','eligible']);
+  const faultConfirm = { ...confirmBody, batchId:randomUUID(), records:faultRecords };
+  const faultBefore = (await call(crmGet, m)).data;
+  const faultHistory = await stageHistory();
+  const followupHistory = (await call(ruleGet, admin)).data.history;
+  await failTaskInsertFor(faulted.id);
+  const faultResult = await batch(m, faultConfirm);
+  assert.equal(faultResult.status, 200);
+  assert.deepEqual(faultResult.data.results.map(({id,status}:{id:number;status:string})=>({id,status})), [
+   { id:faulted.id, status:'blocked' }, { id:peer.id, status:'moved' },
+  ]);
+  assert.match(faultResult.data.results[0].message, /stage change could not be saved/);
+  const faultAfter = (await call(crmGet, m)).data;
+  assert.deepEqual(dealState(faultAfter, faulted.id), dealState(faultBefore, faulted.id));
+  const peerAfter = faultAfter.deals.find((deal:{id:number})=>deal.id===peer.id);
+  assert.equal(peerAfter.stage, 'Lost');
+  assert.equal(peerAfter.version, peer.version + 1);
+  assert.deepEqual(dealState(faultAfter, peer.id).tasks.map(task=>task.title), [input.title]);
+  const historyAfterFault = await stageHistory();
+  assert.deepEqual(historyAfterFault, [...faultHistory, { deal_id:peer.id, to_stage:'Lost', lost_reason:'Timing' }]);
+  const followupAfterFault = (await call(ruleGet, admin)).data.history;
+  assert.deepEqual(followupAfterFault.map(({dealId}:{dealId:number})=>dealId), [peer.id, ...followupHistory.map(({dealId}:{dealId:number})=>dealId)]);
+
+  await db.query(`DROP TRIGGER ${trigger} ON tasks`);
+  const faultReplay = await batch(m, faultConfirm);
+  assert.equal(faultReplay.status, 200);
+  assert.deepEqual(faultReplay.data, faultResult.data);
+  assert.deepEqual((await latest(m)).data.receipt, faultResult.data);
+  assert.deepEqual((await call(crmGet, m)).data, faultAfter);
+  assert.deepEqual(await stageHistory(), historyAfterFault);
+  assert.deepEqual((await call(ruleGet, admin)).data.history, followupAfterFault);
   assert.equal(dueDate(new Date('2026-03-08T04:30:00Z'),'America/New_York',1),'2026-03-08');assert.equal(dueDate(new Date('2026-03-08T04:30:00Z'),'Asia/Kolkata',1),'2026-03-09');
-  console.log('Follow-ups passed: persisted rule/task/history, roles/isolation, fixed identity, timezone/DST, no-op/replay/re-entry, notices, stale rule, downgraded assignee, actual task-failure atomic rollback/recovery and disable.');
+  console.log('Follow-ups passed: persisted rule/task/history, roles/isolation, fixed identity, timezone/DST, no-op/replay/re-entry, notices, stale rule, downgraded assignee, task-failure rollback/recovery and disable, batch validation, row rollback and replay.');
  } finally {
   await db.query(`DROP TRIGGER IF EXISTS ${trigger} ON tasks`);await db.query(`DROP FUNCTION IF EXISTS ${trigger}()`);
   for(const a of accounts){

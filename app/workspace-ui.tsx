@@ -59,6 +59,8 @@ type Company={id:number;name:string;description:string|null;domain:string|null};
 type Person={id:number;name:string;email:string|null;companyId:number};
 type Deal={id:number;version:number;name:string;companyId:number;personId:number;stage:string;owner:string;valueCents:number;currency:string};
 const formatMoney=(value:number,currency:string)=>new Intl.NumberFormat('en-US',{style:'currency',currency}).format(value/100);
+const dealReference=(id:number|string)=>`Deal #${id}`;
+const batchDealLabel=(id:number|string,name?:string)=>name ? `${name} (${dealReference(id)})` : dealReference(id);
 export function RecordCollection({section,companies,people,deals,workspaceId,onChanged,canWrite,saving,stageDrafts,moveDeal,open,onCreate,onCsv}:{workspaceId:string;onChanged:()=>Promise<void>;section:'Companies'|'People'|'Deals';companies:Company[];people:Person[];deals:Deal[];canWrite:boolean;saving:boolean;stageDrafts:Record<number,string>;moveDeal:(id:number,stage:string)=>Promise<void>;open:(type:RecordType,id:number)=>void;onCreate:()=>void;onCsv:()=>void}){
  const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[filterOpen,setFilterOpen]=useState(false),[sort,setSort]=useState<{key:keyof ViewRecord;direction:1|-1}>({key:'name',direction:1}),[view,setView]=useState(section==='Deals'?'Board':'Table');
  const [selection,setSelection]=useState<string[]>([]);
@@ -95,10 +97,11 @@ export function RecordCollection({section,companies,people,deals,workspaceId,onC
   ? [...current.filter(value=>selectedIds.includes(value)),id].slice(0,MAX_BATCH_DEALS)
   : current.filter(value=>value!==id));
  const nameColumn:AttioColumn<ViewRecord>={key:'name',label:section==='People'?'Name':section==='Companies'?'Company':'Deal',icon:section==='People'?'people':section==='Companies'?'company':'folder',sortable:true,width:320,render:(_,r)=><span className="batch-deal-name">
-  {selectDeals&&<Checkbox aria-label={`Select ${r.name}`} checked={selectedIds.includes(r.id)}
+  {selectDeals&&<Checkbox aria-label={`Select ${batchDealLabel(r.id,r.name)}`} checked={selectedIds.includes(r.id)}
    disabled={saving||(!selectedIds.includes(r.id)&&selectedIds.length>=MAX_BATCH_DEALS)}
    onCheckedChange={checked=>toggleDeal(r.id,checked===true)}/>}
   <AppButton className="record-name" onClick={()=>open(type,Number(r.id))}><Avatar name={r.name}/><strong>{r.name}</strong></AppButton>
+  {selectDeals&&<small className="muted batch-deal-reference">{dealReference(r.id)}</small>}
  </span>};
  const columns:AttioColumn<ViewRecord>[]=section==='Companies'?[nameColumn,{key:'domain',label:'Domains',icon:'globe',sortable:true,render:(_,r)=>r.domain||<span className="faint">—</span>},{key:'description',label:'Description',icon:'note',sortable:true},{key:'people',label:'People',icon:'people',sortable:true},{key:'deals',label:'Deals',icon:'folder',sortable:true}]:section==='People'?[nameColumn,{key:'email',label:'Email addresses',icon:'mail',sortable:true},{key:'company',label:'Company',icon:'company',sortable:true}]:[nameColumn,{key:'stage',label:'Stage',icon:'activity',sortable:true,render:(_,r)=><div className="table-stage"><select className="stage-select" aria-label={`Stage for ${r.name}`} disabled={saving||!canWrite} value={stageDrafts[Number(r.id)]??r.stage} onChange={e=>void moveDeal(Number(r.id),e.target.value)}>{STAGES.map(s=><option key={s}>{s}</option>)}</select>{stageDrafts[Number(r.id)]&&<AppButton className="textlink" disabled={saving} onClick={()=>void moveDeal(Number(r.id),stageDrafts[Number(r.id)])}>Retry stage</AppButton>}</div>},{key:'company',label:'Company',icon:'company',sortable:true},{key:'owner',label:'Owner',icon:'people',sortable:true},{key:'value',label:'Value',sortable:false,render:(_,r)=>formatMoney(r.value,r.currency)}];
  const filterOptions=section==='Deals'?STAGES.map(s=>({value:`stage:${s}`,label:s})):section==='People'?[{value:'has-email',label:'Email is set'},{value:'no-email',label:'Email is empty'}]:[{value:'has-domain',label:'Domain is set'},{value:'no-domain',label:'Domain is empty'}];
@@ -129,7 +132,7 @@ export function RecordCollection({section,companies,people,deals,workspaceId,onC
 
 function BatchStageResults({results}:{results:BatchStageResult[]}) {
  return <ul className="batch-stage-results">{results.map(result=><li key={result.id}>
-  <strong>{result.name ?? `Deal ${result.id}`}</strong>
+  <strong>{batchDealLabel(result.id,result.name)}</strong>
   <span>{result.fromStage&&`${result.fromStage} · `}
    {'message' in result ? result.message : result.status==='eligible' ? 'Ready to move' : 'Moved'}</span>
  </li>)}</ul>;
@@ -182,7 +185,7 @@ function BatchStageDialog({deals,workspaceId,onClose,onConfirmed}:{
     <option value="">Choose a stage</option>{STAGES.map(stage=><option key={stage}>{stage}</option>)}
    </select></label>
    {destination==='Lost'&&deals.filter(deal=>deal.stage!=='Lost').map(deal=><label key={deal.id} className="field">
-    Lost reason for {deal.name}<AppInput maxLength={500} value={reasons[deal.id]??''} disabled={busy||!!confirmationId}
+    Lost reason for {batchDealLabel(deal.id,deal.name)}<AppInput maxLength={500} value={reasons[deal.id]??''} disabled={busy||!!confirmationId}
      onChange={event=>{setReasons({...reasons,[deal.id]:event.target.value});setPreview(null);setError('')}}/>
    </label>)}
    {preview&&<><p role="status">{eligible} of {preview.length} deals ready to move to {destination}.</p>
