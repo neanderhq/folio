@@ -259,7 +259,7 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
     assert.equal(lost.stage, 'Lost');
     assert.equal(lost.lostReason, 'Fictional budget deferred');
     assert.equal(lost.owner, 'Fictional revised owner');
-    check('lost-draft-survives-rejection-and-unrelated-field-save', true);
+    check('lost-draft-survives-rejection-and-field-save', true);
     await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
     await checkStageBatch({ page, readCrm, stageBatch, check });
     if (namedPipelines) {
@@ -284,7 +284,7 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
       await pipeline.selectOption(second.id);
       assert.equal(await stage.inputValue(), second.stages[1].id);
       assert.equal((await readCrm()).deals.find(deal => deal.id === secondDeal.id).pipelineId, second.id);
-      check('independent-pipeline-columns-deals-and-stage-persistence', true);
+      check('separate-pipeline-boards-and-stage-persistence', true);
     }
     await checkIntakeRecovery({ page, origin, company, person, user, readCrm });
     check('intake-correction-replay-and-booking', true);
