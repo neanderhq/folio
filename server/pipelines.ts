@@ -1,10 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
 import { DEFAULT_PIPELINE, DEFAULT_PIPELINE_ID, MAX_PIPELINES, MAX_PIPELINE_STAGES, type Pipeline, type PipelineStage } from '../shared/pipelines';
+import { RECORD_RESTORE_WINDOW_MS } from '../shared/crm';
 import { AccessError, requireCurrentAdmin, type workspaceAccess } from './auth';
 import { getDb } from './db';
 import { followupLock } from './followups';
-import { dealPipelines, deals, followupRules } from './schema';
+import { crmLists, crmListViews, dealPipelines, deals, followupRules } from './schema';
 
 type Reader = Pick<ReturnType<typeof getDb>, 'select'>;
 
@@ -99,11 +100,17 @@ export async function savePipeline(access: Awaited<ReturnType<typeof workspaceAc
         throw new AccessError('Keep the original stages in the default pipeline.', 409);
       }
       const [used] = await tx.select({ id: deals.id }).from(deals)
-        .where(and(eq(deals.workspaceId, workspaceId), eq(deals.pipelineId, current.id), inArray(deals.stage, removed))).limit(1);
+        .where(and(eq(deals.workspaceId, workspaceId), eq(deals.pipelineId, current.id), inArray(deals.stage, removed),
+          isNull(deals.mergedIntoId), or(isNull(deals.deletedAt), gte(deals.deletedAt, new Date(Date.now() - RECORD_RESTORE_WINDOW_MS))))).limit(1);
       if (used) throw new AccessError('Move every deal using this stage to a remaining stage first. Restore any deal in Trash before moving it.', 409);
       const [rule] = await tx.select({ id: followupRules.id }).from(followupRules)
         .where(and(eq(followupRules.workspaceId, workspaceId), inArray(followupRules.stage, removed))).limit(1);
       if (rule) throw new AccessError('Move the stage’s follow-up rules to a remaining stage first.', 409);
+      const conditions = removed.flatMap(id => ['eq', 'neq'].map(operator => sql`${crmListViews.config} @> ${JSON.stringify({ filters: [{ field: 'canonicalStage', operator, value: id }] })}::jsonb`));
+      const [view] = await tx.select({ id: crmListViews.id }).from(crmListViews)
+        .innerJoin(crmLists, eq(crmListViews.listId, crmLists.id))
+        .where(and(eq(crmLists.workspaceId, workspaceId), or(...conditions))).limit(1);
+      if (view) throw new AccessError('Update saved deal-list filters that use this stage before removing it.', 409);
     }
     const values = { name, stages, version: (current?.version ?? 0) + 1 };
     const id = current?.id ?? randomUUID();

@@ -91,7 +91,9 @@ async function saveDeal(tx: Transaction, workspaceId: string, actorId: string, c
   if (!changed && !customChanged) return current;
   if (current.stage !== selectedStage) await checkStageRequirements(tx, workspaceId, recordId, selectedStage, values);
   const now = new Date();
-  const wonClosedAt = selectedStage === current.stage ? current.wonClosedAt : stageOutcome(selectedStage) === 'won' ? now : null;
+  const wonClosedAt = stageOutcome(selectedStage) === 'won'
+    ? stageOutcome(current.stage) === 'won' ? current.wonClosedAt : now
+    : null;
   const [saved] = await tx.update(deals).set({ ...values, wonClosedAt, version: version + 1 })
     .where(and(eq(deals.id, recordId), eq(deals.workspaceId, workspaceId), eq(deals.version, version))).returning();
   if (current.stage !== selectedStage) {

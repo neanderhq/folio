@@ -1,6 +1,6 @@
 'use client';
 import { AppButton, AppInput } from "./controls";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FocusEvent, type ReactNode } from 'react';
 import { AttioButton, AttioNavItem, AttioSidebar, AttioHeader, AttioSearch } from '../src/neander-design-pack/attio/2.0.0/AttioBlocks';
 import { AttioCollectionToolbar, AttioDataTable, AttioFilterToolbar, type AttioColumn } from '../src/neander-design-pack/attio/2.0.0/AttioCrmBlocks';
 import { Icon, type IconName } from '../src/neander-design-pack/attio/2.0.0/AttioIcon';
@@ -58,6 +58,16 @@ export function WorkspaceShell({section,workspace,email,role,unreadCount,navigat
 type Company={id:number;name:string;description:string|null;domain:string|null};
 type Person={id:number;name:string;email:string|null;companyId:number};
 type Deal={id:number;version:number;name:string;companyId:number;personId:number;pipelineId:string;stage:string;owner:string;valueCents:number;currency:string};
+function revealFocusedDeal({ currentTarget: board, target }: FocusEvent<HTMLDivElement>) {
+  const card = target.closest('.dealcard') ?? target;
+  const viewport = board.getBoundingClientRect();
+  const bounds = card.getBoundingClientRect();
+  const margin = 6;
+  const left = bounds.left - (viewport.left + margin);
+  const right = bounds.right - (viewport.left + board.clientWidth - margin);
+  if (left < 0) board.scrollBy({ left });
+  else if (right > 0) board.scrollBy({ left: right });
+}
 const formatMoney=(value:number,currency:string)=>new Intl.NumberFormat('en-US',{style:'currency',currency}).format(value/100);
 const dealLabel = (name: string, id: number | string) => `${name} (deal #${id})`;
 const batchPath = '/api/crm?view=stage-batch';
@@ -187,8 +197,8 @@ export function RecordCollection({section,companies,people,deals,pipelines,onMan
   const blank={company:'',email:'',domain:'',description:'',stage:'',owner:'',value:0,currency:'USD',people:0,deals:0};
   if(section==='Companies')return companies.map(c=>({...blank,id:String(c.id),name:c.name,domain:c.domain||'',description:c.description||'',people:people.filter(p=>p.companyId===c.id).length,deals:deals.filter(d=>d.companyId===c.id).length}));
   if(section==='People')return people.map(p=>({...blank,id:String(p.id),name:p.name,email:p.email||'',company:companies.find(c=>c.id===p.companyId)?.name||''}));
-  return deals.filter(deal=>deal.pipelineId===pipeline.id).map(d=>({...blank,id:String(d.id),name:d.name,company:companies.find(c=>c.id===d.companyId)?.name||'',person:people.find(p=>p.id===d.personId)?.name||'',stage:d.stage,owner:d.owner,value:d.valueCents,currency:d.currency}));
- },[section,companies,people,deals,pipeline.id]);
+  return deals.filter(deal=>deal.pipelineId===pipeline.id).map(d=>({...blank,id:String(d.id),name:d.name,company:companies.find(c=>c.id===d.companyId)?.name||'',person:people.find(p=>p.id===d.personId)?.name||'',stage:d.stage,stageLabel:pipeline.stages.find(stage=>stage.id===d.stage)?.name,owner:d.owner,value:d.valueCents,currency:d.currency}));
+ },[section,companies,people,deals,pipeline]);
  const visible=useMemo(()=>selectRecords(rows,{query,filter,sort:sort.key,direction:sort.direction}),[rows,query,filter,sort]);
  const visibleIds = new Set(visible.map(row => Number(row.id)));
  const visibleSelection = selected.filter(id => visibleIds.has(id));
@@ -228,7 +238,7 @@ export function RecordCollection({section,companies,people,deals,pipelines,onMan
    <AttioButton onClick={()=>setBatchDialog('latest')}>Last batch results</AttioButton>
    {visibleSelection.length === MAX_STAGE_BATCH && <span>Up to {MAX_STAGE_BATCH} deals per batch</span>}
  </div>}
- {view==='Board'?<div className="board">{pipeline.stages.filter(s=>filter==='all'||filter===`stage:${s.id}`).map(({id:stage,name,outcome})=><section className="column" key={stage}><header><h2><span className={`stage-dot stage-${outcome === 'open' ? (stage.startsWith('s_') ? 'lead' : stage.toLowerCase()) : outcome}`}/>{name}</h2><span>{visible.filter(d=>d.stage===stage).length}</span></header>{visible.filter(d=>d.stage===stage).map(d=><article className="dealcard" key={d.id}><AppButton className="cardopen" onClick={()=>open('deal',Number(d.id))}><Avatar name={d.name}/><strong>{d.name}</strong></AppButton><p className="muted">{d.company}</p><div className="cardfoot"><strong>{formatMoney(d.value,d.currency)}</strong><small>{d.owner}</small></div><label className="cardstage">Stage<select aria-label={`Stage for ${d.name}`} disabled={saving||!canWrite} value={stageDrafts[Number(d.id)]??d.stage} onChange={e=>void moveDeal(Number(d.id),e.target.value)}>{pipeline.stages.map(stage=><option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label>{stageDrafts[Number(d.id)]&&<AttioButton disabled={saving} onClick={()=>void moveDeal(Number(d.id),stageDrafts[Number(d.id)])}>Retry stage</AttioButton>}</article>)}{!visible.some(d=>d.stage===stage)&&<p className="columnempty">No deals</p>}</section>)}</div>:<AttioDataTable columns={columns} rows={visible} selectable={false} sort={sort} onSortChange={setSort}/>}
+ {view==='Board'?<div className="board" onFocus={revealFocusedDeal}>{pipeline.stages.filter(s=>filter==='all'||filter===`stage:${s.id}`).map(({id:stage,name,outcome})=><section className="column" key={stage}><header><h2><span className={`stage-dot stage-${outcome === 'open' ? (stage.startsWith('s_') ? 'lead' : stage.toLowerCase()) : outcome}`}/>{name}</h2><span>{visible.filter(d=>d.stage===stage).length}</span></header>{visible.filter(d=>d.stage===stage).map(d=><article className="dealcard" key={d.id}><AppButton className="cardopen" onClick={()=>open('deal',Number(d.id))}><Avatar name={d.name}/><strong>{d.name}</strong></AppButton><p className="muted">{d.company}</p><div className="cardfoot"><strong>{formatMoney(d.value,d.currency)}</strong><small>{d.owner}</small></div><label className="cardstage">Stage<select aria-label={`Stage for ${d.name}`} disabled={saving||!canWrite} value={stageDrafts[Number(d.id)]??d.stage} onChange={e=>void moveDeal(Number(d.id),e.target.value)}>{pipeline.stages.map(stage=><option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></label>{stageDrafts[Number(d.id)]&&<AttioButton disabled={saving} onClick={()=>void moveDeal(Number(d.id),stageDrafts[Number(d.id)])}>Retry stage</AttioButton>}</article>)}{!visible.some(d=>d.stage===stage)&&<p className="columnempty">No deals</p>}</section>)}</div>:<AttioDataTable columns={columns} rows={visible} selectable={false} sort={sort} onSortChange={setSort}/>}
  {!visible.length&&view!=='Board'&&<div className="collection-empty"><Icon name={type==='company'?'company':type==='person'?'people':'folder'} size={28}/><h2>{query||filter!=='all'?'No matching records':`Your ${section.toLowerCase()} start here`}</h2><p>{query||filter!=='all'?'Try another search or clear your filter.':`Create a ${type} to start building your workspace.`}</p>{canWrite&&!query&&filter==='all'&&<AttioButton leadingIcon="plus" onClick={()=>onCreate(section==='Deals'?pipeline:undefined)}>New {type}</AttioButton>}</div>}
  <div className="table-footer">{visible.length} {visible.length===1?'record':'records'}<span>Loaded workspace records · up to 500 per type</span></div>
  <Dialog open={filterOpen} onClose={()=>setFilterOpen(false)} title={`Filter ${section.toLowerCase()}`}><label className="field">{section==='Deals'?'Pipeline stage':'Attribute'}<select value={filter} onChange={e=>{setFilter(e.target.value);setSelected([])}}><option value="all">All records</option>{filterOptions.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label><AttioButton variant="primary" onClick={()=>setFilterOpen(false)}>Apply filter</AttioButton></Dialog>

@@ -87,11 +87,22 @@ async function main() {
     await board.getByRole('button', { name: signup.name, exact: true }).waitFor();
     assert.equal(await board.getByRole('button', { name: job.name, exact: true }).count(), 0);
     await request('/api/pipelines', 'POST', { ...service, stages: service.stages.filter(stage => stage.id !== milestone.id) }, workspace.id, 409);
-    await request('/api/pipelines', 'POST', { ...service, stages: service.stages.map(stage => stage.id === milestone.id
+    const { pipeline: renamed } = await request('/api/pipelines', 'POST', { ...service, stages: service.stages.map(stage => stage.id === milestone.id
       ? { ...stage, name: 'Work checked' } : stage) }, workspace.id);
     assert.equal((await history()).events.at(-1).toLabel, 'Home service · Work reviewed');
     for (const width of [1280, 375]) {
       await page.setViewportSize({ width, height: 900 });
+      if (width === 375) {
+        const search = page.getByRole('searchbox', { name: 'Search deals' });
+        await search.focus();
+        await page.keyboard.press('Tab');
+        const target = board.getByRole('button', { name: signup.name, exact: true });
+        assert.equal(await target.evaluate(element => {
+          const card = element.closest('.dealcard')!.getBoundingClientRect();
+          const frame = element.closest('.board')!.getBoundingClientRect();
+          return document.activeElement === element && card.left >= frame.left && card.right <= frame.right;
+        }), true, 'Tab reveals the focused deal in the phone board');
+      }
       const trigger = page.getByRole('button', { name: 'Manage pipelines' });
       await trigger.focus();
       await page.keyboard.press('Enter');
@@ -102,7 +113,45 @@ async function main() {
       await page.getByRole('dialog', { name: 'Manage pipelines' }).waitFor({ state: 'hidden' });
       assert.equal(await trigger.evaluate(element => document.activeElement === element), true);
     }
-    console.log('Named pipelines: Admin configuration, ordering, scoped movement, one follow-up, reload, stage retirement guard and historical label passed.');
+    const { list } = await request('/api/lists', 'POST', {
+      action: 'create', name: 'Fictional saved pipeline filter', objectType: 'deal', visibility: 'shared',
+    }, workspace.id, 201);
+    await request('/api/lists', 'POST', { action: 'addEntry', listId: list.id, recordId: job.id }, workspace.id);
+    const { views } = await request('/api/lists?listId=' + list.id, 'GET', undefined, workspace.id);
+    const view = views.find((row: { kind: string }) => row.kind === 'table');
+    const abandonedStage = service.stages[0].id;
+    await request('/api/lists', 'POST', { action: 'saveView', listId: list.id, viewId: view.id, version: view.version,
+      config: { ...view.config, version: 2, filters: [{ field: 'canonicalStage', operator: 'neq', value: abandonedStage }] },
+    }, workspace.id);
+    await request('/api/pipelines', 'POST', {
+      ...renamed, stages: renamed.stages.filter((stage: { id: string }) => stage.id !== abandonedStage),
+    }, workspace.id, 409);
+    const listed = await request('/api/lists?listId=' + list.id, 'GET', undefined, workspace.id);
+    assert.equal(listed.viewResults[view.id].entryIds.length, 1);
+
+    const source = await createDeal('Fictional source for merge', service);
+    const survivor = await createDeal('Fictional survivor for merge', carrier);
+    const merge = (data: object) => request('/api/records/lifecycle', 'POST', {
+      type: 'deal', sourceId: source.id, targetId: survivor.id, ...data,
+    }, workspace.id);
+    const preview = await merge({ action: 'previewMerge' });
+    assert.deepEqual(preview.preservedPipeline, { name: carrier.name, stage: carrier.stages[0].name });
+    assert.equal(preview.conflicts.some((item: { key: string }) => item.key === 'stage'), false);
+    await merge({ action: 'merge', snapshot: preview.snapshot,
+      resolutions: Object.fromEntries(preview.conflicts.map((item: { key: string }) => [item.key, 'target'])),
+    });
+    const readDeal = (id: number) => crm().then(data => data.deals.find((row: { id: number }) => row.id === id));
+    assert.equal((await readDeal(survivor.id)).stage, carrier.stages[0].id);
+
+    const open = await readDeal(job.id);
+    const serviceWon = service.stages.find(stage => stage.outcome === 'won')!;
+    const carrierWon = carrier.stages.find(stage => stage.outcome === 'won')!;
+    const won = await crm('PATCH', { type: 'deal', id: job.id, version: open.version, stage: serviceWon.id });
+    const movedWon = await crm('PATCH', { type: 'deal', id: job.id, version: won.version,
+      pipelineId: carrier.id, stage: carrierWon.id,
+    });
+    assert.equal(movedWon.wonClosedAt, won.wonClosedAt);
+    console.log('Named pipelines: configuration, follow-up, history, stage retirement, merge survivor, saved filter, original won date and keyboard passed.');
   } finally {
     await browser.close();
   }

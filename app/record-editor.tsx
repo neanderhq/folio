@@ -42,6 +42,11 @@ export default function RecordEditor({ type, record, workspaceId, companies, peo
       const collection = type === 'company' ? result.companies : type === 'person' ? result.people : type === 'deal' ? result.deals : result.notes;
       const latest = collection.find((item: RecordData) => item.id === record.id) as RecordData | undefined;
       if (!latest) throw new Error('This record is no longer available. Your draft has been kept.');
+      const previous = reviewed ?? record;
+      if (type === 'deal' && latest.pipelineId && previous.pipelineId !== latest.pipelineId &&
+          draft.pipelineId === previous.pipelineId && draft.stage === previous.stage) {
+        setDraft({ ...draft, pipelineId: latest.pipelineId, stage: latest.stage ?? 'Lead', lostReason: latest.lostReason ?? '' });
+      }
       setBaseVersion(latest.version); setReviewed(latest); setState('idle');
       setMessage('Latest saved values are below. Your draft has been kept; review it before saving again.');
       await onRefresh();
@@ -101,7 +106,7 @@ export default function RecordEditor({ type, record, workspaceId, companies, peo
       {type === 'company' && <><dt>Domain</dt><dd>{reviewed.domain || 'Not set'}</dd><dt>Description</dt><dd>{reviewed.description || 'Not set'}</dd></>}
       {type === 'person' && <><dt>Email</dt><dd>{reviewed.email || 'Not set'}</dd></>}
       {(type === 'person' || type === 'deal') && <><dt>Company</dt><dd>{companies.find(item=>item.id===reviewed.companyId)?.name || 'Unavailable'}</dd></>}
-      {type === 'deal' && <><dt>Person</dt><dd>{people.find(item=>item.id===reviewed.personId)?.name || 'Unavailable'}</dd><dt>Stage</dt><dd>{stageName(pipelines, reviewed.stage ?? '')}</dd><dt>Owner</dt><dd>{reviewed.owner}</dd><dt>Value</dt><dd>{new Intl.NumberFormat('en-US',{style:'currency',currency:reviewed.currency || 'USD'}).format((reviewed.valueCents || 0)/100)}</dd>{reviewed.lostReason && <><dt>Lost reason</dt><dd>{reviewed.lostReason}</dd></>}</>}
+      {type === 'deal' && <><dt>Person</dt><dd>{people.find(item=>item.id===reviewed.personId)?.name || 'Unavailable'}</dd><dt>Pipeline</dt><dd>{pipelines.find(item=>item.id===reviewed.pipelineId)?.name ?? DEFAULT_PIPELINE.name}</dd><dt>Stage</dt><dd>{stageName(pipelines, reviewed.stage ?? '')}</dd><dt>Owner</dt><dd>{reviewed.owner}</dd><dt>Value</dt><dd>{new Intl.NumberFormat('en-US',{style:'currency',currency:reviewed.currency || 'USD'}).format((reviewed.valueCents || 0)/100)}</dd>{reviewed.lostReason && <><dt>Lost reason</dt><dd>{reviewed.lostReason}</dd></>}</>}
     </dl></section>}
   </form></Dialog></>;
 }

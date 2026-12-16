@@ -1,3 +1,4 @@
+import { RECORD_RESTORE_WINDOW_MS as retentionMs } from '../shared/crm';
 import { stageOutcome } from '../shared/pipelines';
 import { eventStageLabel, findPipeline, selectPipelineStage } from './pipelines';
 import { createHash } from 'node:crypto';
@@ -22,7 +23,7 @@ const fields: Record<RecordType, string[]> = {
   deal: ['name', 'companyId', 'personId', 'stage', 'owner', 'valueCents', 'currency', 'lostReason', 'wonClosedAt'],
 };
 const fieldLabels: Record<string, string> = { name: 'Name', domain: 'Domain', description: 'Description', email: 'Email', companyId: 'Linked company ID', personId: 'Linked person ID', stage: 'Pipeline stage', owner: 'Owner label', valueCents: 'Value in currency minor units', currency: 'Currency', lostReason: 'Lost reason', wonClosedAt: 'Won date' };
-const retentionMs = 30 * 86400_000;
+const pipelineFields = new Set(['stage', 'lostReason', 'wonClosedAt']);
 export function recordType(value: unknown): RecordType {
   if (value !== 'company' && value !== 'person' && value !== 'deal') throw new LifecycleError('Choose a Company, Person, or Deal.');
   return value;
@@ -79,7 +80,16 @@ export async function previewMerge(tx: Tx, workspaceId: string, userId: string, 
   const linkedNotes = await tx.select().from(notes).where(and(eq(notes.workspaceId, workspaceId), eq(notes.targetType, type), eq(notes.targetId, sourceId))).orderBy(notes.id);
   const linkedTasks = await tx.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), eq(tasks.targetType, type), eq(tasks.targetId, sourceId))).orderBy(tasks.id);
   const conflicts: { key: string; label: string; source: unknown; target: unknown }[] = [];
+  let preservedPipeline: { name: string; stage: string } | undefined;
+  if (type === 'deal') {
+    const sourceDeal = source as typeof deals.$inferSelect, survivor = target as typeof deals.$inferSelect;
+    if (sourceDeal.pipelineId !== survivor.pipelineId) {
+      const pipeline = await findPipeline(tx, workspaceId, survivor.pipelineId);
+      preservedPipeline = { name: pipeline.name, stage: pipeline.stages.find(stage => stage.id === survivor.stage)?.name ?? survivor.stage };
+    }
+  }
   for (const field of fields[type]) {
+    if (preservedPipeline && pipelineFields.has(field)) continue;
     const a = (source as unknown as Record<string, unknown>)[field], b = (target as unknown as Record<string, unknown>)[field];
     if (JSON.stringify(a) !== JSON.stringify(b)) conflicts.push({ key: field, label: fieldLabels[field] || field, source: a, target: b });
   }
@@ -101,7 +111,7 @@ export async function previewMerge(tx: Tx, workspaceId: string, userId: string, 
     conflicts.push({ key: `custom:${id}`, label: `Field: ${item.name}`, source: item.source.value, target: item.target.value });
   const linkImpact = type === 'company' ? { people: dependencies.people, deals: dependencies.deals } : type === 'person' ? { deals: dependencies.deals, moveDealsToCompanyId: (target as typeof people.$inferSelect).companyId } : {};
   const snapshot = createHash('sha256').update(JSON.stringify({ source, target, entries, values, dependencies, linkedNotes, linkedTasks })).digest('hex');
-  return { type, sourceId, targetId, sourceVersion: source.version, targetVersion: target.version, sourceName: source.name, targetName: target.name, conflicts, links: linkImpact, lists: [...byList.entries()].map(([id, item]) => ({ id, name: item.listName, source: item.source ? { stage: item.source.stage, note: item.source.note } : null, target: item.target ? { stage: item.target.stage, note: item.target.note } : null })), notesAndTasks: { notes: linkedNotes.length, tasks: linkedTasks.filter(task => !task.cancelledAt && !task.archivedAt).length }, snapshot, source, target, entries, values, byList, byField };
+  return { type, sourceId, targetId, sourceVersion: source.version, targetVersion: target.version, sourceName: source.name, targetName: target.name, conflicts, preservedPipeline, links: linkImpact, lists: [...byList.entries()].map(([id, item]) => ({ id, name: item.listName, source: item.source ? { stage: item.source.stage, note: item.source.note } : null, target: item.target ? { stage: item.target.stage, note: item.target.note } : null })), notesAndTasks: { notes: linkedNotes.length, tasks: linkedTasks.filter(task => !task.cancelledAt && !task.archivedAt).length }, snapshot, source, target, entries, values, byList, byField };
 }
 export async function softDelete(workspaceId: string, userId: string, type: RecordType, id: number, version: number) {
   return getDb().transaction(async tx => {
