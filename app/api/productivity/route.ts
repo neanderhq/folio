@@ -16,7 +16,7 @@ function fail(error: unknown) {
 
 export async function GET(request: Request) {
   try {
-    const { workspaceId, user } = await workspaceAccess(request);
+    const { workspaceId, user, role } = await workspaceAccess(request);
     const db = getDb();
     const [members, inbox, unreadTargets] = await Promise.all([
       db.select({ id: users.id, email: users.email, role: memberships.role }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.workspaceId, workspaceId)).orderBy(users.email),
@@ -27,7 +27,7 @@ export async function GET(request: Request) {
       db.select({ targetType: tasks.targetType, targetId: tasks.targetId }).from(notifications).innerJoin(tasks, and(eq(tasks.id, notifications.taskId), eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt)))
         .where(and(eq(notifications.workspaceId, workspaceId), eq(notifications.recipientId, user.id), isNull(notifications.readAt))),
     ]);
-    const visible = await activeRecordIds(workspaceId);
+    const visible = await activeRecordIds(workspaceId, role);
     const visibleInbox = inbox.filter(item => visible(item.targetType, item.targetId));
     return NextResponse.json({ members, notifications: visibleInbox, unreadCount: unreadTargets.filter(item => visible(item.targetType, item.targetId)).length });
   } catch (error) { return fail(error); }

@@ -5,6 +5,7 @@ import { getDb } from '../../../server/db';
 import { readBodyText } from '../../../server/request-body';
 import { deals, followupExecutions, followupRules, memberships, users } from '../../../server/schema';
 import { followupLock, ruleInput, writableAssignee } from '../../../server/followups';
+import { visibleToRole } from '../../../server/record-visibility';
 export const dynamic = 'force-dynamic';
 const fail = (e: unknown) => e instanceof AccessError ? NextResponse.json({ error: e.message }, { status: e.status }) : NextResponse.json({ error: 'Follow-ups could not be saved. No partial changes were saved; retry after checking the rule.' }, { status: 503 });
 export async function GET(request: Request) { try {

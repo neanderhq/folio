@@ -7,6 +7,8 @@ import { companies, crmListEntries, crmListGrants, crmLists, crmListViews, deals
 import { businessFields, evaluateView, normalizeViewConfig } from '../../../shared/list-business-views';
 import { DEFAULT_VIEW, LIST_COLUMNS, LIST_STAGES, type ListViewConfig } from '../../../shared/lists';
 
+import { visibleToRole } from '../../../server/record-visibility';
+
 export const dynamic = 'force-dynamic';
 const uuid = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const fail = (e: unknown) => {
@@ -67,8 +69,8 @@ export async function GET(request: Request) { try {
   ]);
   if (entries.length > 500) throw new AccessError('This list exceeds its 500-entry limit.', 409);
   const recordRows = list.objectType === 'company'
-    ? await db.select().from(companies).where(and(eq(companies.workspaceId, access.workspaceId), isNull(companies.deletedAt)))
-    : await db.select().from(deals).where(and(eq(deals.workspaceId, access.workspaceId), isNull(deals.deletedAt)));
+    ? await db.select().from(companies).where(and(eq(companies.workspaceId, access.workspaceId), isNull(companies.deletedAt), visibleToRole(companies, access.role)))
+    : await db.select().from(deals).where(and(eq(deals.workspaceId, access.workspaceId), isNull(deals.deletedAt), visibleToRole(deals, access.role)));
   const records = new Map(recordRows.map(r => [r.id, r]));
   const definitions = list.objectType === 'deal' ? await db.select().from(customFields).where(and(eq(customFields.workspaceId, access.workspaceId), eq(customFields.objectType, 'deal'))) : [];
   const ids = definitions.map(f => f.id), recordIds = entries.filter(e => records.has(e.recordId)).map(e => e.recordId);

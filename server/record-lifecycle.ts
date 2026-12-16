@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { getDb } from './db';
+import type { Role } from './auth';
+import { visibleToRole } from './record-visibility';
 import { companies, people, deals, dealStageEvents, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordLifecycleEvents, leadIntakes } from './schema';
 
 export type RecordType = 'company' | 'person' | 'deal';
@@ -154,6 +156,7 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
     if (Object.keys(resolutions).some(key => !conflictKeys.has(key) || !['source', 'target'].includes(resolutions[key])) || preview.conflicts.some(conflict => !resolutions[conflict.key])) throw new LifecycleError('Choose a resolution for every conflict.', 400);
     const chosen = (key: string, a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b) ? b : resolutions[key] === 'source' ? a : b;
     const source = preview.source, target = preview.target;
+    const intakeRestricted = source.intakeRestricted || target.intakeRestricted;
     const selected = Object.fromEntries(fields[type].map(field => [field, chosen(field, (source as unknown as Record<string, unknown>)[field], (target as unknown as Record<string, unknown>)[field])]));
     const identity = type === 'company' ? selected.domain : type === 'person' ? selected.email : null;
     if (identity) {
@@ -195,15 +198,15 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
     }
     await tx.update(customValues).set({ uniqueKey: null }).where(and(eq(customValues.workspaceId, workspaceId), eq(customValues.recordId, sourceId), inArray(customValues.fieldId, tx.select({ id: customFields.id }).from(customFields).where(and(eq(customFields.workspaceId, workspaceId), eq(customFields.objectType, type))))));
     if (type === 'company') {
-      await tx.update(companies).set({ name: String(selected.name), domain: selected.domain as string | null, description: selected.description as string | null, version: target.version + 1 }).where(eq(companies.id, targetId));
+      await tx.update(companies).set({ intakeRestricted, name: String(selected.name), domain: selected.domain as string | null, description: selected.description as string | null, version: target.version + 1 }).where(eq(companies.id, targetId));
       await tx.update(people).set({ companyId: targetId, version: sql`${people.version} + 1` }).where(and(eq(people.workspaceId, workspaceId), eq(people.companyId, sourceId)));
       await tx.update(deals).set({ companyId: targetId, version: sql`${deals.version} + 1` }).where(and(eq(deals.workspaceId, workspaceId), eq(deals.companyId, sourceId)));
     } else if (type === 'person') {
-      await tx.update(people).set({ name: String(selected.name), email: selected.email as string | null, companyId: Number(selected.companyId), version: target.version + 1 }).where(eq(people.id, targetId));
+      await tx.update(people).set({ intakeRestricted, name: String(selected.name), email: selected.email as string | null, companyId: Number(selected.companyId), version: target.version + 1 }).where(eq(people.id, targetId));
       await tx.update(deals).set({ personId: targetId, companyId: Number(selected.companyId), version: sql`${deals.version} + 1` }).where(and(eq(deals.workspaceId, workspaceId), eq(deals.personId, sourceId)));
       await tx.update(deals).set({ companyId: Number(selected.companyId), version: sql`${deals.version} + 1` }).where(and(eq(deals.workspaceId, workspaceId), eq(deals.personId, targetId), ne(deals.companyId, Number(selected.companyId))));
     } else {
-      await tx.update(deals).set({ name: String(selected.name), companyId: Number(selected.companyId), personId: Number(selected.personId), stage: String(selected.stage), owner: String(selected.owner), valueCents: Number(selected.valueCents), currency: String(selected.currency), lostReason: selected.lostReason as string | null, wonClosedAt: selected.stage === 'Won' ? selected.wonClosedAt as Date | null : null, version: target.version + 1 }).where(eq(deals.id, targetId));
+      await tx.update(deals).set({ intakeRestricted, name: String(selected.name), companyId: Number(selected.companyId), personId: Number(selected.personId), stage: String(selected.stage), owner: String(selected.owner), valueCents: Number(selected.valueCents), currency: String(selected.currency), lostReason: selected.lostReason as string | null, wonClosedAt: selected.stage === 'Won' ? selected.wonClosedAt as Date | null : null, version: target.version + 1 }).where(eq(deals.id, targetId));
       if ((target as typeof deals.$inferSelect).stage !== selected.stage) await tx.insert(dealStageEvents).values({ workspaceId, dealId: targetId, fromStage: (target as typeof deals.$inferSelect).stage, toStage: String(selected.stage), lostReason: selected.lostReason as string | null });
     }
     await tx.update(notes).set({ targetId }).where(and(eq(notes.workspaceId, workspaceId), eq(notes.targetType, type), eq(notes.targetId, sourceId)));
@@ -222,10 +225,10 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
     return { type, sourceId, targetId, version: target.version + 1 };
   }, { isolationLevel: 'serializable' });
 }
-export async function resolveRecord(workspaceId: string, type: RecordType, id: number) {
+export async function resolveRecord(workspaceId: string, type: RecordType, id: number, role: Role) {
   let current = id;
   for (let step = 0; step < 20; step++) {
-    const [row] = await getDb().select({ id: tables[type].id, deletedAt: tables[type].deletedAt, mergedIntoId: tables[type].mergedIntoId }).from(tables[type]).where(and(eq(tables[type].id, current), eq(tables[type].workspaceId, workspaceId))).limit(1);
+    const [row] = await getDb().select({ id: tables[type].id, deletedAt: tables[type].deletedAt, mergedIntoId: tables[type].mergedIntoId }).from(tables[type]).where(and(eq(tables[type].id, current), eq(tables[type].workspaceId, workspaceId), visibleToRole(tables[type], role))).limit(1);
     if (!row) throw new LifecycleError('Record not found.', 404);
     if (!row.deletedAt) return { type, id: row.id, redirected: row.id !== id };
     if (!row.mergedIntoId) throw new LifecycleError('Record not found.', 404);
@@ -243,12 +246,12 @@ export async function trashRecords(workspaceId: string) {
   ]);
   return [...c.map(row => ({ ...row, type: 'company' as const })), ...p.map(row => ({ ...row, type: 'person' as const })), ...d.map(row => ({ ...row, type: 'deal' as const }))];
 }
-export async function activeRecordIds(workspaceId: string) {
+export async function activeRecordIds(workspaceId: string, role: Role) {
   const db = getDb();
   const [c, p, d] = await Promise.all([
-    db.select({ id: companies.id }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))),
-    db.select({ id: people.id }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))),
-    db.select({ id: deals.id }).from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))),
+    db.select({ id: companies.id }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt), visibleToRole(companies, role))),
+    db.select({ id: people.id }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt), visibleToRole(people, role))),
+    db.select({ id: deals.id }).from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role))),
   ]);
   const ids = { company: new Set(c.map(row => row.id)), person: new Set(p.map(row => row.id)), deal: new Set(d.map(row => row.id)) };
   return (type: string, id: number) => type in ids && ids[type as RecordType].has(id);

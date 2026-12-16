@@ -7,7 +7,7 @@ import { activeRecordIds } from '../../../../server/record-lifecycle';
 export const dynamic = 'force-dynamic';
 export async function GET(request: Request) {
   try {
-    const { workspaceId } = await workspaceAccess(request);
+    const { workspaceId, role } = await workspaceAccess(request);
     const params = new URL(request.url).searchParams;
     const type = params.get('type');
     const id = Number(params.get('id'));
@@ -16,7 +16,7 @@ export async function GET(request: Request) {
     const table = { company: companies, person: people, deal: deals, note: notes }[type];
     const found = await getDb().select({ id: table.id }).from(table).where(and(eq(table.id, id), eq(table.workspaceId, workspaceId))).limit(1);
     if (!found.length) return Response.json({ error: 'The record was not found.' }, { status: 404 });
-    const visible = await activeRecordIds(workspaceId);
+    const visible = await activeRecordIds(workspaceId, role);
     if (type !== 'note' && !visible(type, id)) return Response.json({ error: 'The record was not found.' }, { status: 404 });
     if (type === 'note') {
       const [note] = await getDb().select({ targetType: notes.targetType, targetId: notes.targetId }).from(notes).where(and(eq(notes.id, id), eq(notes.workspaceId, workspaceId))).limit(1);

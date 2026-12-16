@@ -7,7 +7,7 @@ import { STAGES, CURRENCIES } from '../../../shared/crm';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { CustomFieldError, customLock, saveCustomValues } from '../../../server/custom-fields';
 import { followupLock as identityLock, runFollowups, writableAssignee } from '../../../server/followups';
-import { activeRecordIds } from '../../../server/record-lifecycle';
+import { visibleToRole } from '../../../server/record-visibility';
 import { checkCrmWriteBudget, CrmWriteBudgetError } from '../../../server/crm-write-budget';
 import { readBodyText } from '../../../server/request-body';
 
@@ -98,7 +98,7 @@ async function createIntake(workspaceId: string, actorId: string, b: Record<stri
       const { name, domain } = company;
       if (domain && (await tx.select({ id: companies.id }).from(companies).where(and(companyScope, sql`lower(${companies.domain}) = ${domain}`)).limit(1)).length) throw new InputError('Choose the existing company with this domain.', 409);
       await capacity(tx, 'company', workspaceId);
-      const [created] = await tx.insert(companies).values({ workspaceId, name, domain }).returning();
+      const [created] = await tx.insert(companies).values({ workspaceId, name, domain, intakeRestricted: true }).returning();
       companyId = created.id;
       await saveCustomValues(tx, workspaceId, 'company', companyId, b.companyFields, true);
     }
@@ -111,12 +111,12 @@ async function createIntake(workspaceId: string, actorId: string, b: Record<stri
       const { name, email } = person;
       if (email && (await tx.select({ id: people.id }).from(people).where(and(personScope, sql`lower(${people.email}) = ${email}`)).limit(1)).length) throw new InputError('This email already belongs to a person. Select that person and their company.', 409);
       await capacity(tx, 'person', workspaceId);
-      const [created] = await tx.insert(people).values({ workspaceId, companyId, name, email }).returning();
+      const [created] = await tx.insert(people).values({ workspaceId, companyId, name, email, intakeRestricted: true }).returning();
       personId = created.id;
       await saveCustomValues(tx, workspaceId, 'person', personId, b.personFields, true);
     }
     const [owner] = await tx.select({ email: users.email }).from(users).where(eq(users.id, assigneeId));
-    const [deal] = await tx.insert(deals).values({ workspaceId, name, companyId, personId, owner: owner.email.slice(0, 80) }).returning();
+    const [deal] = await tx.insert(deals).values({ workspaceId, name, companyId, personId, owner: owner.email.slice(0, 80), intakeRestricted: true }).returning();
     await saveCustomValues(tx, workspaceId, 'deal', deal.id, b.dealFields, true);
     await tx.insert(dealStageEvents).values({ workspaceId, dealId: deal.id, toStage: deal.stage });
     const [task] = await tx.insert(tasks).values({ workspaceId, targetType: 'deal', targetId: deal.id, title: 'Lead intake follow-up', assigneeId, dueDate }).returning();
@@ -156,7 +156,33 @@ function fail(error: unknown) {
   console.error('CRM request failed', error);
   return NextResponse.json({ error: 'The workspace is unavailable. Check the database and try again.' }, { status: 503 });
 }
-export async function GET(request: Request) { try { const intake = new URL(request.url).searchParams.get('intake'); const { workspaceId } = await workspaceAccess(request, intake !== null); const db = getDb(); if (intake !== null) return NextResponse.json(await intakeResult(db, workspaceId, id(intake))); const limit = MAX_RECORDS_PER_COLLECTION + 1; const [c,p,d,n,t] = await Promise.all([db.select().from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).orderBy(companies.name).limit(limit), db.select().from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).orderBy(people.name).limit(limit), db.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).orderBy(deals.createdAt).limit(limit), db.select().from(notes).where(eq(notes.workspaceId, workspaceId)).orderBy(notes.createdAt).limit(limit), db.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt))).orderBy(tasks.createdAt).limit(limit)]); if ([c,p,d,n,t].some(rows => rows.length > MAX_RECORDS_PER_COLLECTION)) throw new InputError('The workspace has exceeded its 500-record collection limit. Contact the demo owner to reduce the dataset.', 409); const visible = await activeRecordIds(workspaceId); return NextResponse.json({ companies:c, people:p, deals:d, notes:n.filter(item => visible(item.targetType, item.targetId)), tasks:t.filter(item => visible(item.targetType, item.targetId)) }); } catch (e) { return fail(e); } }
+export async function GET(request: Request) {
+  try {
+    const intake = new URL(request.url).searchParams.get('intake');
+    const { workspaceId, role } = await workspaceAccess(request, intake !== null);
+    const db = getDb();
+    if (intake !== null) return NextResponse.json(await intakeResult(db, workspaceId, id(intake)));
+    const limit = MAX_RECORDS_PER_COLLECTION + 1;
+    const [companyRows, personRows, dealRows, noteRows, taskRows] = await db.transaction(tx => Promise.all([
+      tx.select().from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt), visibleToRole(companies, role))).orderBy(companies.name).limit(limit),
+      tx.select().from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt), visibleToRole(people, role))).orderBy(people.name).limit(limit),
+      tx.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role))).orderBy(deals.createdAt).limit(limit),
+      tx.select().from(notes).where(eq(notes.workspaceId, workspaceId)).orderBy(notes.createdAt).limit(limit),
+      tx.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), isNull(tasks.cancelledAt))).orderBy(tasks.createdAt).limit(limit),
+    ]), { isolationLevel: 'repeatable read', accessMode: 'read only' });
+    if ([companyRows, personRows, dealRows, noteRows, taskRows].some(rows => rows.length > MAX_RECORDS_PER_COLLECTION))
+      throw new InputError('The workspace has exceeded its 500-record collection limit. Contact the demo owner to reduce the dataset.', 409);
+    const ids = {
+      company: new Set(companyRows.map(row => row.id)),
+      person: new Set(personRows.map(row => row.id)),
+      deal: new Set(dealRows.map(row => row.id)),
+    };
+    const visible = (item: { targetType: string; targetId: number }) =>
+      (item.targetType === 'company' || item.targetType === 'person' || item.targetType === 'deal') && ids[item.targetType].has(item.targetId);
+    return NextResponse.json({ companies: companyRows, people: personRows, deals: dealRows, notes: noteRows.filter(visible), tasks: taskRows.filter(visible) });
+  } catch (e) { return fail(e); }
+}
+
 export async function POST(request: Request) { try {
   sameOrigin(request); const { workspaceId, user } = await workspaceAccess(request, true); checkCrmWriteBudget(workspaceId);
   const b = await bodyOf(request);

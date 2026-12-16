@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AppButton, AppInput, AppTextarea } from './controls';
 import { CreationFields, type Field } from './custom-fields-section';
 import type { Member, Task } from './productivity-section';
@@ -27,14 +27,28 @@ async function intakeRequest(workspaceId: string, method: 'POST' | 'PATCH', body
   return result;
 }
 
-export function LeadIntake({ workspaceId, companies, people, members, fields, onSaved }: {
-  workspaceId: string; companies: Company[]; people: Person[]; members: Member[];
+type Submission = Record<string, unknown> & { requestId: string; name: string };
+
+export function LeadIntake({ workspaceId, userId, companies, people, members, fields, onSaved }: {
+  workspaceId: string; userId: string; companies: Company[]; people: Person[]; members: Member[];
   fields: Field[]; onSaved: (dealId: number) => Promise<void>;
 }) {
   const [companyId, setCompanyId] = useState(''), [personId, setPersonId] = useState('');
   const [custom, setCustom] = useState<Record<string, string | boolean>>({});
   const [pending, setPending] = useState(false), [error, setError] = useState('');
-  const [requestId] = useState(() => crypto.randomUUID());
+  const storageKey = `folio.intake.${userId}.${workspaceId}`;
+  const [submission, setSubmission] = useState<Submission | null>(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
+      return typeof saved?.requestId === 'string' && typeof saved?.name === 'string' ? saved : null;
+    } catch { return null; }
+  });
+  const sending = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const creation = (type: Field['objectType']) => Object.fromEntries(
     fields.filter(field => field.objectType === type && !field.archivedAt).map(field => {
       const value = custom[field.id];
@@ -44,21 +58,64 @@ export function LeadIntake({ workspaceId, companies, people, members, fields, on
   const customFields = (type: Field['objectType']) => <CreationFields type={type} fields={fields} values={custom}
     change={(id, value) => setCustom(old => ({ ...old, [id]: value }))} />;
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const values = Object.fromEntries(new FormData(event.currentTarget));
-    setPending(true); setError('');
+  async function send(body: Submission) {
+    if (sending.current) return;
+    sending.current = true;
+    setPending(true);
+    setError('');
     try {
-      const result = await intakeRequest(workspaceId, 'POST', {
-        ...values, requestId, companyFields: companyId ? undefined : creation('company'),
-        personFields: personId ? undefined : creation('person'), dealFields: creation('deal'),
-      });
-      await onSaved(result.dealId);
+      const saved = JSON.stringify(body);
+      try {
+        sessionStorage.setItem(storageKey, saved);
+      } catch {
+        throw new Error('Enable session storage before submitting this intake so it can be retried safely.');
+      }
+      setSubmission(body);
+      const result = await intakeRequest(workspaceId, 'POST', body);
+      if (!Number.isSafeInteger(result.dealId) || result.dealId <= 0) throw new Error('Could not confirm the intake was saved.');
+      // A reopened dialog may already have discarded this submission and started another.
+      if (sessionStorage.getItem(storageKey) === saved) sessionStorage.removeItem(storageKey);
+      if (mounted.current) {
+        setSubmission(null);
+        await onSaved(result.dealId);
+      }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save the intake.');
-      setPending(false);
+      if (mounted.current) setError(cause instanceof Error ? cause.message : 'Could not confirm the intake was saved.');
+    } finally {
+      sending.current = false;
+      if (mounted.current) setPending(false);
     }
   }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    void send({
+      ...Object.fromEntries(values), name: String(values.get('name')), requestId: crypto.randomUUID(),
+      companyFields: companyId ? undefined : creation('company'),
+      personFields: personId ? undefined : creation('person'), dealFields: creation('deal'),
+    });
+  }
+
+  function discard() {
+    try {
+      sessionStorage.removeItem(storageKey);
+      setSubmission(null);
+      setError('');
+    } catch {
+      setError('Could not discard this submission. Try again.');
+    }
+  }
+
+  if (submission) return <div className="create">
+    <p>{pending ? 'Saving' : 'Awaiting confirmation for'} <strong>{submission.name}</strong>.</p>
+    {error && <p className="alert" role="alert">{error}</p>}
+    {!pending && <>
+      <p className="muted">Retry to confirm the original submission. Discarding clears this retry and leaves any saved records in place.</p>
+      <AppButton className="primary" onClick={() => void send(submission)}>Retry intake</AppButton>
+      <AppButton onClick={discard}>Discard submission</AppButton>
+    </>}
+  </div>;
 
   return <form className="create" onSubmit={submit}>
     <fieldset className="formgrid" disabled={pending}>

@@ -10,18 +10,21 @@ export const loginAttempts = pgTable('crm_login_attempts', { email: varchar('ema
 
 export const companies = pgTable('companies', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
+  intakeRestricted: boolean('intake_restricted').notNull().default(false),
   id: serial('id').primaryKey(), name: varchar('name', { length: 120 }).notNull(),
   domain: varchar('domain', { length: 253 }),
   description: text('description'), version: integer('version').notNull().default(1), deletedAt: timestamp('deleted_at', { withTimezone: true }), mergedIntoId: integer('merged_into_id'), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('companies_name_idx').on(t.name)]);
 export const people = pgTable('people', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
+  intakeRestricted: boolean('intake_restricted').notNull().default(false),
   id: serial('id').primaryKey(), name: varchar('name', { length: 120 }).notNull(),
   email: varchar('email', { length: 254 }), companyId: integer('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }), version: integer('version').notNull().default(1),
   deletedAt: timestamp('deleted_at', { withTimezone: true }), mergedIntoId: integer('merged_into_id'), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('people_company_idx').on(t.companyId), index('people_name_idx').on(t.name)]);
 export const deals = pgTable('deals', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
+  intakeRestricted: boolean('intake_restricted').notNull().default(false),
   id: serial('id').primaryKey(), name: varchar('name', { length: 120 }).notNull(),
   companyId: integer('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
   personId: integer('person_id').notNull().references(() => people.id, { onDelete: 'restrict' }),

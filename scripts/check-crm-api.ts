@@ -3,6 +3,8 @@ import { Client } from 'pg';
 import { GET as crmGet, POST as crmPost, PATCH as crmPatch, DELETE as crmDelete } from '../app/api/crm/route';
 import { GET as authGet, POST as authPost } from './support/auth-fixture';
 import { GET as productivityGet } from '../app/api/productivity/route';
+import { GET as reportsGet } from '../app/api/reports/route';
+import { GET as csvGet } from '../app/api/csv/route';
 import { randomUUID } from 'node:crypto';
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
@@ -81,7 +83,7 @@ try {
   assert.equal(noOrigin.status, 403);
 
   const intake = { type: 'intake', requestId: randomUUID(), name: 'Fictional clinic intake', companyName: 'Fictional clinic',
-    domain: 'fictional-clinic.example.test', personName: 'Fictional lead', email: 'lead@example.test', assigneeId: users[1], dueDate: '2027-03-05' };
+    domain: 'fictional-clinic.example.test', personName: 'Fictional lead', email: 'lead@example.test', assigneeId: users[1], dueDate: '2000-03-05' };
   const submit = (body = intake) => call(crmPost, 'POST', body, owner.cookie, owner.workspaceId);
   const read = (id: number) => call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId, `?intake=${id}`);
   const [first, retry] = await Promise.all([submit(), submit()]);
@@ -105,6 +107,43 @@ try {
   const completed = await submit({ ...existing, requestId: randomUUID(), name: 'Completed lead' });
   assert.equal(takeover.response.status, 201);
   assert.equal(completed.response.status, 201);
+  const reused = await submit({ ...intake, requestId: randomUUID(), companyId: company.data.id, personId: memberWrite.data.id, name: 'Reused records intake' });
+  assert.equal(reused.response.status, 201);
+  const ordinaryTask = await call(crmPost, 'POST', {
+    type: 'task', targetType: 'deal', targetId: deal.data.id, title: 'Ordinary overdue task', dueDate: intake.dueDate,
+  }, owner.cookie, owner.workspaceId);
+  assert.equal(ordinaryTask.response.status, 201);
+  assert.equal((await call(authPost, 'POST', { action: 'setMember', email: emails[1], role: 'Viewer' }, owner.cookie, owner.workspaceId)).response.status, 200);
+  const viewerRead = (handler: (request: Request) => Promise<Response>, query = '') =>
+    call(handler, 'GET', undefined, viewer.cookie, owner.workspaceId, query);
+  const viewerRecords = await viewerRead(crmGet);
+  assert.equal(viewerRecords.response.status, 200);
+  assert.deepEqual(viewerRecords.data.companies.map((item: any) => item.id), [company.data.id]);
+  assert.deepEqual(viewerRecords.data.people.map((item: any) => item.id), [memberWrite.data.id]);
+  assert.deepEqual(viewerRecords.data.deals.map((item: any) => item.id), [deal.data.id]);
+  assert.deepEqual(viewerRecords.data.tasks.map((item: any) => item.id), [ordinaryTask.data.id]);
+  assert.ok(!(await inbox()).data.notifications.some((item: any) => item.taskId === first.data.taskId));
+  const pipeline = await viewerRead(reportsGet, '?metric=open&currency=USD');
+  assert.equal(pipeline.response.status, 200);
+  assert.deepEqual(pipeline.data.deals.map((item: any) => item.id), [deal.data.id]);
+  const report = await viewerRead(reportsGet);
+  assert.equal(report.response.status, 200);
+  assert.equal(report.data.currencies[0].open.count, 1);
+  assert.equal(report.data.overdue.count, 1);
+  assert.deepEqual(report.data.overdue.taskIds, [ordinaryTask.data.id]);
+  for (const [type, allowed, restricted] of [
+    ['companies', 'Isolated company', intake.companyName],
+    ['people', 'Member contact', intake.personName],
+  ]) {
+    const exported = await csvGet(new Request(`${origin}/api/csv?type=${type}`, {
+      headers: { cookie: viewer.cookie, 'x-workspace-id': owner.workspaceId },
+    }));
+    assert.equal(exported.status, 200);
+    const csv = await exported.text();
+    assert.ok(csv.includes(allowed));
+    assert.ok(!csv.includes(restricted));
+  }
+  assert.equal((await call(authPost, 'POST', { action: 'setMember', email: emails[1], role: 'Member' }, owner.cookie, owner.workspaceId)).response.status, 200);
   const complete = (id: number, version: number, done: boolean) => call(crmPatch, 'PATCH', { type: 'task', id, version, done }, viewer.cookie, owner.workspaceId);
   const done = await complete(completed.data.taskId, 1, true);
   assert.equal(done.response.status, 200);
