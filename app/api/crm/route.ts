@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 import { createHash } from 'node:crypto';
-import { eq, and, isNull, sql } from 'drizzle-orm';
+import { eq, and, isNull, not, sql } from 'drizzle-orm';
 import { getDb } from '../../../server/db';
 import { companies, people, deals, dealStageEvents, notes, tasks, recordChanges, memberships, notifications, leadIntakes, users } from '../../../server/schema';
-import { STAGES, CURRENCIES } from '../../../shared/crm';
+import { STAGES, CURRENCIES, CRM_COLLECTION_LIMIT } from '../../../shared/crm';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { CustomFieldError, customLock, saveCustomValues } from '../../../server/custom-fields';
 import { followupLock as identityLock, runFollowups, writableAssignee } from '../../../server/followups';
+import { noteAuditOrigin, ordinaryNote } from '../../../server/note-csv';
 import { activeTask, visibleToRole } from '../../../server/record-visibility';
 import { checkCrmWriteBudget, CrmWriteBudgetError } from '../../../server/crm-write-budget';
 import { readBodyText } from '../../../server/request-body';
@@ -14,8 +15,6 @@ import { readBodyText } from '../../../server/request-body';
 export const dynamic = 'force-dynamic';
 type Target = 'company' | 'person' | 'deal';
 class InputError extends Error { constructor(message: string, public status = 400) { super(message); } }
-// The UI needs complete collections for its counts and board. Reject overflow instead of returning partial data.
-const MAX_RECORDS_PER_COLLECTION = 500;
 const MAX_BODY_BYTES = 16 * 1024;
 const id = (value: unknown) => { const n = Number(value); if (!Number.isSafeInteger(n) || n <= 0) throw new InputError('Choose a valid record.'); return n; };
 const versionOf = (value: unknown) => { const n = Number(value); if (!Number.isSafeInteger(n) || n <= 0) throw new InputError('Send the record version before saving.'); return n; };
@@ -42,12 +41,12 @@ async function bodyOf(request: Request) {
 type Transaction = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
 async function capacity(tx: Transaction, type: Target | 'note' | 'task', workspaceId: string) {
   const table = { ...{ company: companies, person: people, deal: deals }, note: notes, task: tasks }[type];
-  const rows = type === 'company' ? await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(MAX_RECORDS_PER_COLLECTION)
-    : type === 'person' ? await tx.select({ id: people.id }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(MAX_RECORDS_PER_COLLECTION)
-    : type === 'deal' ? await tx.select({ id: deals.id }).from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).limit(MAX_RECORDS_PER_COLLECTION)
-    : type === 'task' ? await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.workspaceId, workspaceId), activeTask())).limit(MAX_RECORDS_PER_COLLECTION)
-    : await tx.select({ id: table.id }).from(table).where(eq(table.workspaceId, workspaceId)).limit(MAX_RECORDS_PER_COLLECTION);
-  if (rows.length >= MAX_RECORDS_PER_COLLECTION) throw new InputError(`The workspace has reached its ${MAX_RECORDS_PER_COLLECTION} ${type} record limit.`, 409);
+  const rows = type === 'company' ? await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(CRM_COLLECTION_LIMIT)
+    : type === 'person' ? await tx.select({ id: people.id }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(CRM_COLLECTION_LIMIT)
+    : type === 'deal' ? await tx.select({ id: deals.id }).from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt))).limit(CRM_COLLECTION_LIMIT)
+    : type === 'task' ? await tx.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.workspaceId, workspaceId), activeTask())).limit(CRM_COLLECTION_LIMIT)
+    : await tx.select({ id: table.id }).from(table).where(eq(table.workspaceId, workspaceId)).limit(CRM_COLLECTION_LIMIT);
+  if (rows.length >= CRM_COLLECTION_LIMIT) throw new InputError(`The workspace has reached its ${CRM_COLLECTION_LIMIT} ${type} record limit.`, 409);
 }
 
 const intakeRole = (tx: Transaction, workspaceId: string, actorId: string) =>
@@ -163,15 +162,15 @@ export async function GET(request: Request) {
     const { workspaceId, role } = await workspaceAccess(request, intake !== null);
     const db = getDb();
     if (intake !== null) return NextResponse.json(await intakeResult(db, workspaceId, id(intake)));
-    const limit = MAX_RECORDS_PER_COLLECTION + 1;
+    const limit = CRM_COLLECTION_LIMIT + 1;
     const [companyRows, personRows, dealRows, noteRows, taskRows] = await db.transaction(tx => Promise.all([
       tx.select().from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt), visibleToRole(companies, role))).orderBy(companies.name).limit(limit),
       tx.select().from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt), visibleToRole(people, role))).orderBy(people.name).limit(limit),
       tx.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role))).orderBy(deals.createdAt).limit(limit),
-      tx.select().from(notes).where(eq(notes.workspaceId, workspaceId)).orderBy(notes.createdAt).limit(limit),
+      tx.select().from(notes).where(and(eq(notes.workspaceId, workspaceId), role === 'Viewer' ? ordinaryNote() : undefined)).orderBy(notes.createdAt, notes.id).limit(limit),
       tx.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), activeTask())).orderBy(tasks.createdAt).limit(limit),
     ]), { isolationLevel: 'repeatable read', accessMode: 'read only' });
-    if ([companyRows, personRows, dealRows, noteRows, taskRows].some(rows => rows.length > MAX_RECORDS_PER_COLLECTION))
+    if ([companyRows, personRows, dealRows, noteRows, taskRows].some(rows => rows.length > CRM_COLLECTION_LIMIT))
       throw new InputError('The workspace has exceeded its 500-record collection limit. Contact the demo owner to reduce the dataset.', 409);
     const ids = {
       company: new Set(companyRows.map(row => row.id)),
@@ -311,6 +310,11 @@ export async function PATCH(request: Request) { try {
       if (current.version !== expectedVersion) throw new InputError('This record changed since you opened it. Your draft is still here; refresh before saving again.', 409);
       const body = required(b.body, 'Note', 2000);
       track('body', current.body, body);
+      if (current.body !== body) {
+        const [imported] = await tx.select({ id: notes.id }).from(notes)
+          .where(and(eq(notes.id, recordId), eq(notes.workspaceId, workspaceId), not(ordinaryNote()))).limit(1);
+        if (imported) Object.assign(changes, noteAuditOrigin(current.id, current.targetType, current.targetId));
+      }
       saved = Object.keys(changes).length ? (await tx.update(notes).set({ body, version: current.version + 1 }).where(and(eq(notes.id, recordId), eq(notes.workspaceId, workspaceId), eq(notes.version, expectedVersion))).returning())[0] : current;
     }
     if (Object.keys(changes).length) await tx.insert(recordChanges).values({ workspaceId, actorId: user.id, recordType: type, recordId, version: expectedVersion + 1, changes });
@@ -319,7 +323,18 @@ export async function PATCH(request: Request) { try {
   return NextResponse.json(result);
 } catch(e) { return fail(e); } }
 export async function DELETE(request: Request) { try { sameOrigin(request); const { workspaceId, user } = await workspaceAccess(request, true); checkCrmWriteBudget(workspaceId); const b=await bodyOf(request), db=getDb(), recordId=id(b.id); let row;
-  if (b.type==='note') { const expectedVersion=versionOf(b.version); row=await db.delete(notes).where(and(eq(notes.id,recordId), eq(notes.workspaceId,workspaceId), eq(notes.version,expectedVersion))).returning(); if (!row.length) { const current=await db.select({id:notes.id}).from(notes).where(and(eq(notes.id,recordId), eq(notes.workspaceId,workspaceId))).limit(1); if (current.length) throw new InputError('This note changed since you opened it. Refresh before removing it.',409); } }
+  if (b.type === 'note') {
+    const expectedVersion = versionOf(b.version);
+    row = await db.transaction(async tx => {
+      await tx.execute(identityLock(workspaceId));
+      const scope = and(eq(notes.id, recordId), eq(notes.workspaceId, workspaceId));
+      const deleted = await tx.delete(notes).where(and(scope, eq(notes.version, expectedVersion))).returning();
+      if (!deleted.length && (await tx.select({ id: notes.id }).from(notes).where(scope).limit(1)).length) {
+        throw new InputError('This note changed since you opened it. Refresh before removing it.', 409);
+      }
+      return deleted;
+    });
+  }
   else if (b.type==='task') {
     const expectedVersion = versionOf(b.version);
     row = await db.transaction(async tx => {
