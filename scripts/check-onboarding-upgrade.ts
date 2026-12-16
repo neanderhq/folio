@@ -30,7 +30,10 @@ async function main(){
   const field=(await db.query("insert into crm_custom_fields(workspace_id,object_type,name,kind)values($1,'deal','Fit score','number')returning id",[workspace])).rows[0].id;await db.query("insert into crm_custom_values(field_id,workspace_id,record_id,value)values($1,$2,$3,'0')",[field,workspace,deal]);
   const list=(await db.query("insert into crm_lists(workspace_id,creator_id,name,object_type,visibility)values($1,$2,'Historical pipeline','deal','shared')returning id",[workspace,user])).rows[0].id;await db.query("insert into crm_list_entries(list_id,record_id)values($1,$2)",[list,deal]);await db.query("insert into crm_list_views(list_id,name,kind,config)values($1,'Historical view','table',$2)",[list,JSON.stringify({filter:'all',sort:'name',columns:['name']})]);
   const connection=(await db.query("insert into crm_mail_connections(workspace_id,user_id,mailbox,tokens)values($1,$2,'private@example.test','fictional encrypted-token fixture')returning id",[workspace,user])).rows[0].id;await db.query("insert into crm_mail_messages(connection_id,provider_id,payload,seen_generation)values($1,'historical-message','fictional encrypted-body fixture',$2)",[connection,randomUUID()]);
-  const tables=['companies','people','deals','notes','tasks','crm_custom_fields','crm_custom_values','crm_lists','crm_list_entries','crm_list_views','crm_memberships','crm_mail_connections','crm_mail_messages'];const snapshot=async()=>{const result:Record<string,unknown>={};for(const t of tables)result[t]=(await db.query(`select to_jsonb(t) - 'cancelled_at' - 'intake_restricted' as value from ${t} t order by value`)).rows.map(r=>r.value);return result};const before=await snapshot();
+  const tables=['companies','people','deals','notes','tasks','crm_custom_fields','crm_custom_values','crm_lists','crm_list_entries','crm_list_views','crm_memberships','crm_mail_connections','crm_mail_messages'];const snapshot=async()=>{const result:Record<string,unknown>={};for(const t of tables){
+    const addedTaskColumns=t==='tasks' ? " - 'archived_at' - 'archived_by'" : '';
+    result[t]=(await db.query(`select to_jsonb(t) - 'cancelled_at' - 'intake_restricted'${addedTaskColumns} as value from ${t} t order by value`)).rows.map(r=>r.value);
+  }return result};const before=await snapshot();
   await migrateThrough(17);
   assert.equal((await db.query("select count(*)::int n from crm_account_email_limits")).rows[0].n,0);
   assert.deepEqual(await snapshot(),before);
@@ -61,6 +64,7 @@ async function main(){
   const beforeVisibility=await snapshot();
   await migrate(drizzle(db),{migrationsFolder:'drizzle'});
   assert.deepEqual(await snapshot(),beforeVisibility);
+  assert.equal((await db.query("select count(*)::int n from tasks where archived_at is not null or archived_by is not null")).rows[0].n,0);
   for(const [table,expected] of [['companies',[created.companyId]],['people',[created.personId]],['deals',[created.dealId,reused.dealId]]] as const){
    const restricted=await db.query(`select id from ${table} where intake_restricted order by id`);
    assert.deepEqual(restricted.rows.map(row=>row.id),expected);
@@ -71,8 +75,8 @@ async function main(){
   await tenantAuth().updateUser(uid,{emailVerified:true});token=await fixtureToken(email,'Fictional migration1234!');const linked=await authPost(request({action:'session',idToken:token}));assert.equal(linked.status,200);const cookie=linked.headers.get('set-cookie')!.split(';')[0],me=await(await authGet(request(undefined,cookie))).json();assert.equal(me.user.id,user);assert.equal(me.workspaces[0].id,workspace);assert.equal(me.workspaces[0].role,'Admin');
   const profile=(await db.query('select provider_uid,password_hash from crm_users where id=$1',[user])).rows[0];assert.equal(profile.provider_uid,uid);assert.equal(profile.password_hash,null);assert.deepEqual(await snapshot(),beforeVisibility);
   await db.query("update crm_users set provider_uid='already-bound-other-uid' where id=$1",[user]);assert.equal((await authPost(request({action:'session',idToken:token}))).status,409);await db.query('update crm_users set provider_uid=$1 where id=$2',[uid,user]);
-  await migrate(drizzle(db),{migrationsFolder:'drizzle'});assert.deepEqual(await snapshot(),beforeVisibility);const reopened=await crmGet(request(undefined,cookie));assert.equal(reopened.status,200);const data=await reopened.json();assert.equal(data.companies[0].id,company);assert.equal(data.people[0].id,person);assert.equal(data.deals[0].valueCents,12345);assert.equal(data.tasks[0].assigneeId,user);assert.equal(data.tasks[0].cancelledAt,null);assert.equal(data.notes[0].body,'Historical context');
-  console.log('Historical migrations0–14 →18 preserve linked CRM, tasks, fields/zero, list/view and private mail ownership/bytes. Legacy session invalidated; unverified link denied; verified native UID binds once to same internal Admin; intake visibility backfill, repeat migration and record reopen pass.');
+  await migrate(drizzle(db),{migrationsFolder:'drizzle'});assert.deepEqual(await snapshot(),beforeVisibility);const reopened=await crmGet(request(undefined,cookie));assert.equal(reopened.status,200);const data=await reopened.json();assert.equal(data.companies[0].id,company);assert.equal(data.people[0].id,person);assert.equal(data.deals[0].valueCents,12345);assert.equal(data.tasks[0].assigneeId,user);assert.equal(data.tasks[0].cancelledAt,null);assert.equal(data.tasks[0].archivedAt,null);assert.equal(data.tasks[0].archivedBy,null);assert.equal(data.notes[0].body,'Historical context');
+  console.log('Historical migrations0–14 →19 preserve linked CRM, tasks, fields/zero, list/view and private mail ownership/bytes. Legacy session invalidated; unverified link denied; verified native UID binds once to same internal Admin; intake visibility backfill, repeat migration and record reopen pass.');
  }finally{if(uid)await tenantAuth().deleteUser(uid);await db.end();rmSync(dir,{recursive:true,force:true})}
 }
 void main().then(()=>process.exit(0),e=>{console.error(e);process.exit(1)});
