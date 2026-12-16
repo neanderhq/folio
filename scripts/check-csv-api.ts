@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { Client } from 'pg';
 import { POST as authPost, GET as authGet } from './support/auth-fixture';
 import { GET as csvGet, POST as csvPost } from '../app/api/csv/route';
-import { GET as crmGet } from '../app/api/crm/route';
+import { GET as crmGet, PATCH as crmPatch, POST as crmPost } from '../app/api/crm/route';
 import { GET as historyGet } from '../app/api/records/history/route';
 import { POST as lifecyclePost } from '../app/api/records/lifecycle/route';
 import { csvCell, parseCsv } from '../shared/csv';
+import { CRM_COLLECTION_LIMIT } from '../shared/crm';
 
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
 const client = new Client({ connectionString: process.env.DATABASE_URL });
@@ -153,41 +154,105 @@ async function notesRegression(a: Account, b: Account, viewer: Account, companyI
   assert.match(replay.outcomes[2].message, /removed/);
   assert.equal(replay.noteCounts.created, 0);
 
-  const [source, survivor] = (await client.query(
-    "INSERT INTO people (workspace_id, company_id, name) VALUES ($1,$2,'Merge source'), ($1,$2,'Merge survivor') RETURNING id",
-    [workspace, companyId],
-  )).rows;
-  const mergeCsv = (targetId: number) => header + `person,${targetId},merge-note,Note that follows the merge,2021-01-01T00:00:00Z`;
-  const sourcePreview = await (await send(mergeCsv(source.id))).json();
-  const sourceCommit = await send(mergeCsv(source.id), 'import', sourcePreview.review);
-  assert.equal(sourceCommit.status, 200);
-  const sourceReceipt = await sourceCommit.json();
-  assert.deepEqual(sourceReceipt.noteCounts, { created: 1, unchanged: 0, rejected: 0 });
-  const movedId = sourceReceipt.outcomes[0].id;
-  const movedPath = `/api/records/history?type=note&id=${movedId}`;
-  const beforeMerge = await (await read(movedPath)).json();
-  const merge = (action: string, extra = {}) => lifecyclePost(new Request(origin + '/api/records/lifecycle', {
-    method: 'POST', headers: { origin, cookie: a.cookie, 'x-workspace-id': workspace, 'content-type': 'application/json' },
-    body: JSON.stringify({ action, type: 'person', sourceId: source.id, targetId: survivor.id, ...extra }),
-  }));
-  const mergePreview = await merge('previewMerge');
-  assert.equal(mergePreview.status, 200);
-  const { snapshot } = await mergePreview.json();
-  assert.equal((await merge('merge', { snapshot, resolutions: { name: 'target' } })).status, 200);
-  const survivorPreview = await (await send(mergeCsv(survivor.id))).json();
-  const survivorCommit = await send(mergeCsv(survivor.id), 'import', survivorPreview.review);
-  assert.equal(survivorCommit.status, 200);
-  const survivorReceipt = await survivorCommit.json();
-  assert.deepEqual(survivorReceipt.noteCounts, { created: 0, unchanged: 1, rejected: 0 });
-  assert.equal(survivorReceipt.outcomes[0].id, movedId);
-  const merged = (await (await read('/api/crm')).json()).notes;
-  assert.deepEqual(merged.filter((note: { targetType: string; targetId: number }) => note.targetType === 'person' && note.targetId === survivor.id)
-    .map((note: { id: number }) => note.id), [movedId]);
-  assert.deepEqual(await (await read(movedPath)).json(), beforeMerge, 'The merge preserves original import provenance');
-  await client.query('DELETE FROM notes WHERE id=$1', [movedId]);
-  const removed = await (await send(mergeCsv(survivor.id), 'import', survivorPreview.review)).json();
-  assert.deepEqual(removed.noteCounts, { created: 0, unchanged: 1, rejected: 0 });
-  assert.match(removed.outcomes[0].message, /removed/);
+  const jsonRequest = (path: string, method: string, body: object, account = a) => new Request(origin + path, {
+    method, headers: { origin, cookie: account.cookie, 'x-workspace-id': account.workspaceId, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const importNotes = async (file: string) => {
+    const preview = await send(file);
+    assert.equal(preview.status, 200);
+    const response = await send(file, 'import', (await preview.json()).review);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const auditPath = (id: number) => `/api/records/history?type=note&id=${id}`;
+  const noteHistory = async (id: number) => {
+    const response = await read(auditPath(id));
+    assert.equal(response.status, 200);
+    return (await response.json()).changes;
+  };
+  for (const type of ['person', 'deal'] as const) {
+    const [source, survivor] = (type === 'person' ? await client.query(
+      "INSERT INTO people (workspace_id, company_id, name) VALUES ($1,$2,'Merge source'), ($1,$2,'Merge survivor') RETURNING id",
+      [workspace, companyId],
+    ) : await client.query(
+      "INSERT INTO deals (workspace_id, company_id, person_id, name, owner) VALUES ($1,$2,$3,'Merge source','Test'), ($1,$2,$3,'Merge survivor','Test') RETURNING id",
+      [workspace, companyId, person.id],
+    )).rows;
+    const mergeCsv = (targetId: number, includeSourceOnly: boolean) => header + [
+      `${type},${targetId},merge-shared,Identical note,2021-01-01T00:00:00Z`,
+      `${type},${targetId},merge-edited,Original note,2021-01-01T00:00:00Z`,
+      ...(includeSourceOnly ? [`${type},${targetId},merge-moved,Source only,`] : []),
+    ].join('\n');
+    const sourceReceipt = await importNotes(mergeCsv(source.id, true));
+    const survivorReceipt = await importNotes(mergeCsv(survivor.id, false));
+    assert.deepEqual(sourceReceipt.noteCounts, { created: 3, unchanged: 0, rejected: 0 });
+    assert.deepEqual(survivorReceipt.noteCounts, { created: 2, unchanged: 0, rejected: 0 });
+    const [sourceShared, sourceEdited, movedId] = sourceReceipt.outcomes.map((row: { id: number }) => row.id);
+    const [survivorShared, survivorEdited] = survivorReceipt.outcomes.map((row: { id: number }) => row.id);
+    const originalSharedHistory = [...await noteHistory(sourceShared), ...await noteHistory(survivorShared)];
+    const movedHistory = await noteHistory(movedId);
+    assert.equal((await crmPatch(jsonRequest('/api/crm', 'PATCH', {
+      type: 'note', id: sourceEdited, version: 1, body: 'Edited on the source',
+    }))).status, 200);
+    const editedHistory = await noteHistory(sourceEdited);
+
+    const merge = (action: string, extra = {}) => lifecyclePost(jsonRequest('/api/records/lifecycle', 'POST', {
+      action, type, sourceId: source.id, targetId: survivor.id, ...extra,
+    }));
+    const mergePreview = await merge('previewMerge');
+    assert.equal(mergePreview.status, 200);
+    const { snapshot } = await mergePreview.json();
+    assert.equal((await merge('merge', { snapshot, resolutions: { name: 'target' } })).status, 200);
+    const retryFile = mergeCsv(survivor.id, true);
+    const retryReceipt = await importNotes(retryFile);
+    assert.deepEqual(retryReceipt.noteCounts, { created: 0, unchanged: 3, rejected: 0 });
+    assert.equal(retryReceipt.outcomes[0].id, survivorShared);
+    assert.equal(retryReceipt.outcomes[2].id, movedId);
+    const merged = (await (await read('/api/crm')).json()).notes;
+    assert.deepEqual(new Map(merged.filter((note: { targetType: string; targetId: number }) => note.targetType === type && note.targetId === survivor.id)
+      .map((note: { id: number; body: string }) => [note.id, note.body])), new Map([
+      [survivorShared, 'Identical note'], [sourceEdited, 'Edited on the source'],
+      [survivorEdited, 'Original note'], [movedId, 'Source only'],
+    ]));
+    assert.deepEqual(await noteHistory(survivorShared), originalSharedHistory);
+    assert.deepEqual(await noteHistory(movedId), movedHistory);
+    assert.deepEqual(await noteHistory(sourceEdited), editedHistory);
+    assert.equal((await read(auditPath(survivorShared), viewerAccess)).status, 404);
+    await client.query('DELETE FROM notes WHERE id=$1', [survivorShared]);
+    const removed = await importNotes(retryFile);
+    assert.deepEqual(removed.noteCounts, { created: 0, unchanged: 3, rejected: 0 });
+    assert.match(removed.outcomes[0].message, /removed/);
+  }
+
+  await client.query(`INSERT INTO notes (workspace_id, target_type, target_id, body)
+    SELECT $1, 'person', $2, 'Capacity fixture' FROM generate_series(1,
+      $3::integer - (SELECT count(*)::integer FROM notes WHERE workspace_id = $1))`, [workspace, person.id, CRM_COLLECTION_LIMIT - 1]);
+  const equivalent = { ...a, workspaceId: workspace.toUpperCase() };
+  assert.notEqual(equivalent.workspaceId, workspace);
+  const firstCsv = header + `person,${person.id},capacity-one,First imported note,`;
+  const secondCsv = header + `person,${person.id},capacity-two,Second imported note,`;
+  const [firstPreview, secondPreview] = await Promise.all([send(firstCsv), send(secondCsv)]);
+  assert.equal(firstPreview.status, 200);
+  assert.equal(secondPreview.status, 200);
+  const [firstReview, secondReview] = await Promise.all([firstPreview.json(), secondPreview.json()]);
+  const [firstWrite, secondWrite, manualWrite] = await Promise.all([
+    send(firstCsv, 'import', firstReview.review),
+    send(secondCsv, 'import', secondReview.review, equivalent),
+    crmPost(jsonRequest('/api/crm', 'POST', { type: 'note', targetType: 'person', targetId: person.id, body: 'Manual note' }, equivalent)),
+  ]);
+  assert.equal(firstWrite.status, 200);
+  assert.equal(secondWrite.status, 200);
+  assert.ok(manualWrite.status === 201 || manualWrite.status === 409);
+  const capacityReceipts = await Promise.all([firstWrite.json(), secondWrite.json()]);
+  for (const receipt of capacityReceipts) {
+    assert.equal(receipt.noteCounts.created + receipt.noteCounts.rejected, 1);
+    if (receipt.noteCounts.rejected) assert.match(receipt.outcomes[0].message, /500-note limit/);
+  }
+  assert.equal(capacityReceipts.reduce((sum, receipt) => sum + receipt.noteCounts.created, 0) + Number(manualWrite.status === 201), 1);
+  const full = await read('/api/crm', equivalent);
+  assert.equal(full.status, 200);
+  assert.equal((await full.json()).notes.length, CRM_COLLECTION_LIMIT);
 }
 async function main() {
   await client.connect();

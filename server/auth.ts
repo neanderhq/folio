@@ -42,10 +42,10 @@ export async function workspaceAccess(request: Request, write = false) {
   const user = await currentUser(request);
   const workspaceId = request.headers.get('x-workspace-id');
   if (!workspaceId || !/^[0-9a-f-]{36}$/i.test(workspaceId)) throw new AccessError('Choose a workspace.', 400);
-  const found = await getDb().select({ role: memberships.role, name: workspaces.name }).from(memberships).innerJoin(workspaces, eq(memberships.workspaceId, workspaces.id)).where(and(eq(memberships.userId, user.id), eq(memberships.workspaceId, workspaceId))).limit(1);
+  const found = await getDb().select({ id: workspaces.id, role: memberships.role, name: workspaces.name }).from(memberships).innerJoin(workspaces, eq(memberships.workspaceId, workspaces.id)).where(and(eq(memberships.userId, user.id), eq(memberships.workspaceId, workspaceId))).limit(1);
   if (!found.length) throw new AccessError('Workspace not found.', 404);
   if (write && found[0].role === 'Viewer') throw new AccessError('Viewers cannot change records.', 403);
-  return { user, workspaceId, role: found[0].role as Role, workspaceName: found[0].name };
+  return { user, workspaceId: found[0].id, role: found[0].role as Role, workspaceName: found[0].name };
 }
 export async function requireCurrentAdmin(tx: Tx, { workspaceId, user }: Awaited<ReturnType<typeof workspaceAccess>>, message: string) {
   const [acting] = await tx.select({ role: memberships.role }).from(memberships)

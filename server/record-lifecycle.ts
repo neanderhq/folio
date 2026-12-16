@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, ne, notExists, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { getDb } from './db';
-import { companies, people, deals, dealStageEvents, noteImports, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordLifecycleEvents } from './schema';
+import { companies, people, deals, dealStageEvents, noteImports, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordChanges, recordLifecycleEvents } from './schema';
 
 export type RecordType = 'company' | 'person' | 'deal';
 export type Resolution = 'source' | 'target';
@@ -146,6 +146,39 @@ export async function restoreRecord(workspaceId: string, userId: string, type: R
     return { id, type, version: row.version + 1 };
   });
 }
+async function reconcileNoteImports(tx: Tx, workspaceId: string, type: 'person' | 'deal', sourceId: number, targetId: number) {
+  // Use live note targets so imports retained under an earlier merge's source key are included.
+  const imports = await tx.selectDistinct({
+    id: notes.id, targetId: notes.targetId, body: notes.body,
+    sourceNoteId: noteImports.sourceNoteId, fingerprint: noteImports.fingerprint,
+  }).from(notes).innerJoin(noteImports, and(eq(noteImports.workspaceId, notes.workspaceId), eq(noteImports.noteId, notes.id)))
+    .where(and(eq(notes.workspaceId, workspaceId), eq(notes.targetType, type), eq(noteImports.targetType, type), inArray(notes.targetId, [sourceId, targetId])))
+    .orderBy(notes.id);
+  const key = (note: typeof imports[number]) => JSON.stringify([note.sourceNoteId, note.fingerprint, note.body]);
+  const survivorNotes = new Map<string, number>();
+  for (const note of imports) {
+    if (note.targetId === targetId && !survivorNotes.has(key(note))) survivorNotes.set(key(note), note.id);
+  }
+  for (const note of imports) {
+    if (note.targetId !== sourceId) continue;
+    const survivorId = survivorNotes.get(key(note));
+    if (survivorId === undefined) continue;
+    // Keep the survivor's timeline entry and attach both imports' original audit rows to it.
+    await tx.update(noteImports).set({ noteId: survivorId }).where(and(eq(noteImports.workspaceId, workspaceId), eq(noteImports.noteId, note.id)));
+    await tx.update(recordChanges).set({ recordId: survivorId }).where(and(eq(recordChanges.workspaceId, workspaceId), eq(recordChanges.recordType, 'note'), eq(recordChanges.recordId, note.id)));
+    await tx.delete(notes).where(and(eq(notes.workspaceId, workspaceId), eq(notes.id, note.id)));
+  }
+
+  const survivor = alias(noteImports, 'survivor_import');
+  // Carry retry markers forward even for removed notes. A collision already has a survivor key.
+  await tx.update(noteImports).set({ targetId }).where(and(
+    eq(noteImports.workspaceId, workspaceId), eq(noteImports.targetType, type), eq(noteImports.targetId, sourceId),
+    notExists(tx.select({ sourceNoteId: survivor.sourceNoteId }).from(survivor).where(and(
+      eq(survivor.workspaceId, workspaceId), eq(survivor.targetType, type), eq(survivor.targetId, targetId),
+      eq(survivor.sourceNoteId, noteImports.sourceNoteId),
+    ))),
+  ));
+}
 export async function mergeRecords(workspaceId: string, userId: string, type: RecordType, sourceId: number, targetId: number, snapshot: string, resolutions: Record<string, Resolution>) {
   return getDb().transaction(async tx => {
     await tx.execute(lock(workspaceId));
@@ -202,18 +235,8 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
       await tx.update(deals).set({ name: String(selected.name), companyId: Number(selected.companyId), personId: Number(selected.personId), stage: String(selected.stage), owner: String(selected.owner), valueCents: Number(selected.valueCents), currency: String(selected.currency), lostReason: selected.lostReason as string | null, wonClosedAt: selected.stage === 'Won' ? selected.wonClosedAt as Date | null : null, version: target.version + 1 }).where(eq(deals.id, targetId));
       if ((target as typeof deals.$inferSelect).stage !== selected.stage) await tx.insert(dealStageEvents).values({ workspaceId, dealId: targetId, fromStage: (target as typeof deals.$inferSelect).stage, toStage: String(selected.stage), lostReason: selected.lostReason as string | null });
     }
+    if (type !== 'company') await reconcileNoteImports(tx, workspaceId, type, sourceId, targetId);
     await tx.update(notes).set({ targetId }).where(and(eq(notes.workspaceId, workspaceId), eq(notes.targetType, type), eq(notes.targetId, sourceId)));
-    if (type !== 'company') {
-      const survivor = alias(noteImports, 'survivor_import');
-      // Carry retry markers forward, including those for removed notes. Keep both mappings if they collide.
-      await tx.update(noteImports).set({ targetId }).where(and(
-        eq(noteImports.workspaceId, workspaceId), eq(noteImports.targetType, type), eq(noteImports.targetId, sourceId),
-        notExists(tx.select({ sourceNoteId: survivor.sourceNoteId }).from(survivor).where(and(
-          eq(survivor.workspaceId, workspaceId), eq(survivor.targetType, type), eq(survivor.targetId, targetId),
-          eq(survivor.sourceNoteId, noteImports.sourceNoteId),
-        ))),
-      ));
-    }
     await tx.update(tasks).set({ targetId, version: sql`${tasks.version} + 1` }).where(and(eq(tasks.workspaceId, workspaceId), eq(tasks.targetType, type), eq(tasks.targetId, sourceId)));
     for (const item of preview.byList.values()) {
       if (!item.source) continue;
