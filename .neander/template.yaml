@@ -13,7 +13,7 @@ category: Sales & CRM
 best_for: Sales teams, agencies and small businesses
 features: [Verified company onboarding, Role-bound colleague invitations, Companies and people, Deal pipelines and history, Automatic follow-up tasks, Typed saved views, Private Gmail label capture, Notes tasks and reports]
 included: [Native managed identity and branded account/invitation email, Shared Neander UI controls, CRM application, PostgreSQL migrations, Fictional starter data, Role-aware task rules, Typed list views, Configurable private Gmail capture]
-thumbnail: .neander/thumbnail.png
+thumbnail: .neander/screenshots/cover.png
 screenshots:
   - .neander/screenshots/followups.png
   - .neander/screenshots/business-views.png

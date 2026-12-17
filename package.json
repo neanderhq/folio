@@ -10,6 +10,7 @@
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build && node .neander/prepare-standalone.mjs",
     "start": "node .next/standalone/server.js",
+    "gallery": "tsx scripts/gallery.ts",
     "check": "tsc --noEmit",
     "seed": "node --env-file-if-exists=.env.local --import tsx scripts/seed.ts",
     "template:seed": "node scripts/initialize-template.mjs",
