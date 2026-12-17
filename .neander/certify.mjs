@@ -187,7 +187,7 @@ async function verifyDealTeamScope({ adminCookie, memberCookie, address }) {
     await request('/api/records/lifecycle?action=resolve&type=deal&id=' + alpha.id, 404);
     await scope(alpha, b.id, 404);
     assert.equal((await crm()).deals.some(deal => deal.id === alpha.id), false);
-    return { workspaceId: workspace.id, name: alpha.name, dealId: alpha.id, matrix };
+    return { workspaceId: workspace.id, name: alpha.name, dealId: alpha.id, sharedName: shared.name, sharedId: shared.id, matrix };
   } finally {
     cookie = memberCookie;
     workspaceId = home;

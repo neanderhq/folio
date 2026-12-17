@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { AccessError, requireCurrentAdmin, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { getDb } from '../../../server/db';
 import { followupLock } from '../../../server/followups';
@@ -63,6 +63,17 @@ export async function POST(request: Request) {
         }
         if (deal.teamId === selected) return deal;
         const [updated] = await tx.update(deals).set({ teamId: selected, version: version + 1 }).where(scope).returning();
+        // Old links and follow-up history still reference retired deal IDs.
+        await tx.execute(sql`
+          WITH RECURSIVE aliases(id) AS (
+            SELECT id FROM deals WHERE workspace_id = ${workspaceId} AND merged_into_id = ${dealId}
+            UNION
+            SELECT d.id FROM deals d JOIN aliases a ON d.merged_into_id = a.id
+            WHERE d.workspace_id = ${workspaceId}
+          )
+          UPDATE deals SET team_id = ${selected}, version = version + 1
+          WHERE workspace_id = ${workspaceId} AND id IN (SELECT id FROM aliases)
+        `);
         return updated;
       }
 

@@ -314,12 +314,26 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
       await title.waitFor();
       await page.reload();
       await title.waitFor();
-      assert.equal(await details.getByLabel('Pipeline stage', { exact: true }).isDisabled(), true);
+      assert.equal(await details.getByRole('combobox', { name: 'Pipeline stage', exact: true }).isDisabled(), true);
       await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
       await page.getByRole('button', { name: 'Search ⌘ K', exact: true }).click();
       const search = page.getByRole('dialog', { name: 'Search workspace', exact: true });
       await search.getByRole('searchbox', { name: 'Search loaded records', exact: true }).fill(teamFixture.name);
-      await search.getByRole('button', { name: teamFixture.name + ' · Fictional sales company', exact: true }).waitFor();
+      await search.getByRole('button').filter({ has: page.getByText(teamFixture.name, { exact: true }) }).click();
+      await title.waitFor();
+      assert.equal(await details.getByRole('combobox', { name: 'Pipeline stage', exact: true }).isDisabled(), true);
+      await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
+      await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+      const stageDisabled = name => page.getByLabel('Stage for ' + name, { exact: true }).isDisabled();
+      assert.equal(await stageDisabled(teamFixture.name), true);
+      assert.equal(await stageDisabled(teamFixture.sharedName), false);
+      await page.getByRole('combobox', { name: 'View', exact: true }).click();
+      await page.getByRole('option', { name: 'Table', exact: true }).click();
+      assert.equal(await stageDisabled(teamFixture.name), true);
+      assert.equal(await stageDisabled(teamFixture.sharedName), false);
+      const selectionDisabled = (name, id) => page.getByLabel(`Select ${name} (deal #${id})`, { exact: true }).isDisabled();
+      assert.equal(await selectionDisabled(teamFixture.name, teamFixture.dealId), true);
+      assert.equal(await selectionDisabled(teamFixture.sharedName, teamFixture.sharedId), false);
       check('admin-deal-scope-read-only', true);
       await page.goto(start.href);
     }
