@@ -4,9 +4,23 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { GmailMessage } from '../server/mail-provider';
 export async function controlledProvider(port=0,host='127.0.0.1') {
- const state={mailbox:'rep.cfv3@example.test',contact:'contact.cfv3@example.test',failPage:false,revoked:false,failRevoke:false,removeFirst:false,refreshes:0,lists:[] as string[],tokenDelay:0,failMessage:''};
+ const state={mailbox:'rep.cfv3@example.test',contact:'contact.cfv3@example.test',failPage:false,revoked:false,failRevoke:false,removeFirst:false,refreshes:0,lists:[] as string[],tokenDelay:0,failMessage:'',messageOverrides:{} as Record<string,{subject:string;internalDate:string}>};
  const codes=new Map<string,{redirect:string;challenge:string}>();
- const message=(id:string,labels=['Label_Review'],mime='text/plain',contact=state.contact):GmailMessage=>({id,labelIds:labels,internalDate:'1795600000000',payload:{mimeType:mime,headers:[{name:'From',value:`Fictional Contact <${contact}>`},{name:'To',value:state.mailbox},{name:'Subject',value:id==='m1'?'CFV3 Review <script>fictional</script>':'CFV3 '+id}],body:{data:Buffer.from('Fictional plain-text body.\nPlease review the proposal.').toString('base64url')}}});
+ const message=(id:string,labels=['Label_Review'],mime='text/plain',contact=state.contact):GmailMessage=>{
+  const override=state.messageOverrides[id];
+  return {
+   id, labelIds:labels, internalDate:override?.internalDate??'1795600000000',
+   payload:{
+    mimeType:mime,
+    headers:[
+     {name:'From',value:`Fictional Contact <${contact}>`},
+     {name:'To',value:state.mailbox},
+     {name:'Subject',value:override?.subject??(id==='m1'?'CFV3 Review <script>fictional</script>':'CFV3 '+id)},
+    ],
+    body:{data:Buffer.from('Fictional plain-text body.\nPlease review the proposal.').toString('base64url')},
+   },
+  };
+ };
  const server=createServer(async(req,res)=>{const u=new URL(req.url!,'http://localhost');let raw='';for await(const chunk of req)raw+=chunk;const json=(body:unknown,status=200)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
   if(u.pathname==='/control'&&req.method==='POST'){Object.assign(state,JSON.parse(raw));return json({ok:true});}
   if(u.pathname==='/authorize'){if(!u.searchParams.has('decision')){res.setHeader('content-type','text/html');const yes=new URL(u);yes.searchParams.set('decision','allow');const no=new URL(u);no.searchParams.set('decision','deny');return res.end(`<h1>Fictional controlled consent</h1><p>Test provider only. No Google account is involved.</p><a href="${yes.pathname+yes.search.replaceAll('&','&amp;')}">Allow fictional Gmail access</a><br><a href="${no.pathname+no.search.replaceAll('&','&amp;')}">Decline fictional access</a>`);}
