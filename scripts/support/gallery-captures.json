@@ -1,0 +1,10 @@
+[
+  { "file": "cover.png", "capture": "features-desktop-typed-overview", "anchor": "Lists", "content": "Cedar pilot", "scroll": "top", "width": 1440, "height": 960 },
+  { "file": "followups.png", "capture": "features-desktop-followup-history", "anchor": "Follow-ups", "content": "Review Cedar proposal", "scroll": "top", "width": 1440, "height": 960 },
+  { "file": "business-views.png", "capture": "features-desktop-typed-view", "anchor": "Saved views", "content": "Cedar pilot", "width": 1440, "height": 960 },
+  { "file": "private-email.png", "capture": "features-desktop-private-mail", "anchor": "Email capture", "content": "Cedar follow-up m2", "scroll": "top", "width": 1440, "height": 960 },
+  { "file": "private-email-record.png", "capture": "features-desktop-record-mail", "anchor": "Private email", "content": "Cedar follow-up m2", "scroll": "nearest", "width": 1440, "height": 960 },
+  { "file": "mobile-followups.png", "capture": "features-phone-followups", "anchor": "Recent follow-up outcomes", "content": "Review Cedar proposal", "scroll": "article", "width": 375, "height": 812 },
+  { "file": "mobile-business-views.png", "capture": "features-phone-typed-conditions", "anchor": "Business filters · all conditions must match", "content": "Cedar pilot", "width": 375, "height": 812 },
+  { "file": "mobile-email.png", "capture": "features-phone-mail-complete", "anchor": "Captured messages · 2 visible to you", "content": "Cedar follow-up m2", "scroll": "article", "width": 375, "height": 812 }
+]

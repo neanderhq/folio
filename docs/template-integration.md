@@ -69,8 +69,12 @@ checking opt-out behavior and creates/deletes its own accounts and workspaces.
 It cleans up its app containers. The caller owns and removes the disposable
 database. Keep generated verification reports outside committed source.
 
-`.neander/thumbnail.png` is a browser screenshot of the real seeded Deals board.
-Refresh it from the app when the product UI or sample scenario changes.
+`pnpm gallery` captures the cover and every screenshot declared in the template
+manifest from the built Folio app. Run it from a clean checkout with the locked
+dependencies, Playwright Chromium and Docker available. It starts a disposable
+PostgreSQL database, fictional providers and the standalone app on loopback.
+Include the generated PNGs with the application PR. Validate them with two
+fresh captures, checking the decoded pixels, manifest order and dimensions.
 
 ## Publication setup
 

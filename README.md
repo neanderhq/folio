@@ -6,7 +6,7 @@ A workspace CRM for companies, contacts, deals and the work around them.
 
 **Neander library:** Folio · **Category:** Sales & CRM
 
-![Folio with fictional sample data](.neander/thumbnail.png)
+![Folio with fictional sample data](.neander/screenshots/cover.png)
 
 ## What you can build
 

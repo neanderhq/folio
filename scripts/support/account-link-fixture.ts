@@ -2,7 +2,7 @@
  * Real code issuance/redemption stays in the official Firebase Auth emulator.
  * Application code cannot call sendOobCode directly through this proxy. */
 import {createServer,request as forwardRequest} from 'node:http';
-export async function startAccountLinkFixture(upstreamPort:number,project:string,tenant:string){
+export async function startAccountLinkFixture(upstreamPort:number,project:string,tenant:string,host='0.0.0.0'){
  if(!project.startsWith('demo-'))throw Error('Account-code fixture requires a demo identity project');
  const endpoint='/cloud/auth/account-link',expires=Math.floor(Date.now()/1000)+3600;
  const state={mode:'ready',metadataDenied:false,requests:0,issued:0,metadataRequests:0};
@@ -38,6 +38,6 @@ export async function startAccountLinkFixture(upstreamPort:number,project:string
    state.issued++;json(200,{status:'issued',code});
   }catch{json(503,{status:'unavailable'})}
  });
- await new Promise<void>(r=>server.listen(0,'0.0.0.0',r));const address=server.address();if(!address||typeof address==='string')throw Error('No account-code fixture port');
+ await new Promise<void>(r=>server.listen(0,host,r));const address=server.address();if(!address||typeof address==='string')throw Error('No account-code fixture port');
  return {server,state,url:`http://127.0.0.1:${address.port}`};
 }

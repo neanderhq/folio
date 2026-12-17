@@ -3,6 +3,7 @@
 These focused checks catch example drift; the publisher's static validator is
 authoritative. Run from any directory with PyYAML 6.0.3 installed.
 """
+import json
 from pathlib import Path
 import unittest
 
@@ -35,6 +36,25 @@ class DeploymentExamplesTests(unittest.TestCase):
         self.assertEqual(metadata['probes'], [{'path': '/ready', 'success_status_range': '2xx'}])
         self.assertTrue((ROOT / '.neander/migrate.mjs').is_file())
         self.assertTrue(list((ROOT / 'drizzle').glob('*.sql')))
+
+    def test_gallery_fixture_matches_template_order(self):
+        manifest = yaml.safe_load((ROOT / '.neander/template.yaml').read_text())
+        frames = json.loads((ROOT / 'scripts/support/gallery-captures.json').read_text())
+        package = json.loads((ROOT / 'package.json').read_text())
+        journey = (ROOT / 'scripts/check-selected-features-ui.ts').read_text()
+
+        self.assertEqual(manifest['id'], 'attio')
+        self.assertEqual(manifest['thumbnail'], '.neander/screenshots/cover.png')
+        self.assertEqual(package['scripts']['gallery'], 'tsx scripts/gallery.ts')
+        self.assertEqual([f".neander/screenshots/{frame['file']}" for frame in frames],
+                         [manifest['thumbnail'], *manifest['screenshots']])
+        self.assertEqual(len({frame['file'] for frame in frames}), 8)
+        self.assertEqual(len({frame['capture'] for frame in frames}), 8)
+        self.assertEqual([(frame['width'], frame['height']) for frame in frames],
+                         [(1440, 960)] * 5 + [(375, 812)] * 3)
+        for frame in frames:
+            self.assertRegex(frame['file'], r'^[A-Za-z0-9_-]+[.]png$')
+            self.assertIn(f"snap('{frame['capture']}')", journey)
 
     def test_database_and_auth_recipes_declare_complete_requirements(self):
         examples = list((ROOT / '.neander/blocks').glob('*/.neander/compose.yaml.example'))
