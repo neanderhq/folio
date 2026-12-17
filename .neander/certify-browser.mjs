@@ -203,7 +203,7 @@ async function checkStageBatch({ page, readCrm, stageBatch, check }) {
   await page.reload();
 }
 
-export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal, stageBatch, namedPipelines }) {
+export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal, stageBatch, namedPipelines, territoryFixture }) {
   const runtime = '/certification-browser/probe.mjs';
   const { verifyBrowser } = await import(runtime);
   await verifyBrowser({ origin, cookie, scenario: 'folio-intake-booking-recovery' }, async (page, check) => {
@@ -288,6 +288,21 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
     }
     await checkIntakeRecovery({ page, origin, company, person, user, readCrm });
     check('intake-correction-replay-and-booking', true);
+    if (territoryFixture) {
+      const record = new URL('/', origin);
+      record.search = new URLSearchParams({
+        workspace: territoryFixture.workspaceId, recordType: 'deal', recordId: String(territoryFixture.dealId),
+      }).toString();
+      await page.goto(record.href);
+      const details = page.getByRole('dialog', { name: 'Record details', exact: true });
+      await details.getByRole('heading', { name: territoryFixture.name, exact: true }).waitFor();
+      const reason = details.getByText('Routing reason: ' + territoryFixture.routingReason, { exact: true });
+      await reason.waitFor();
+      await page.reload();
+      await reason.waitFor();
+      check('intake-routing-reason-after-reload', true);
+      await page.goto(start.href);
+    }
     await checkIntakeDraftSignOut({ page, origin, company, person, user });
     check('intake-draft-cleared-at-sign-out', true);
   });

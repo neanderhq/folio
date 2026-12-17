@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AppButton, AppInput, AppTextarea } from './controls';
+import type { IntakeTerritory } from '../shared/intake-territories';
+import { loadIntakeTerritories } from './intake-territory-settings';
 import { CreationFields, type Field } from './custom-fields-section';
 import type { Member, Task } from './productivity-section';
 
@@ -12,6 +14,8 @@ type IntakeResult = {
   taskId: number | null;
   archivedAt: string | null;
   assigneeId: string | null;
+  assignedOwnerId: string | null;
+  routingReason: string | null;
   cancelledAt: string | null;
   outcome: 'Booked' | 'Taken over' | null;
   reason: string | null;
@@ -56,6 +60,15 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
   fields: Field[]; onSaved: (dealId: number) => Promise<void>;
 }) {
   const [companyId, setCompanyId] = useState(''), [personId, setPersonId] = useState('');
+  const [territories, setTerritories] = useState<IntakeTerritory[]>([]);
+  const [territory, setTerritory] = useState('');
+  const [territoryError, setTerritoryError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadIntakeTerritories(workspaceId, controller.signal).then(setTerritories)
+      .catch(() => { if (!controller.signal.aborted) setTerritoryError(true); });
+    return () => controller.abort();
+  }, [workspaceId]);
   const [custom, setCustom] = useState<Record<string, string | boolean>>({});
   const [pending, setPending] = useState(false), [error, setError] = useState('');
   const storageKey = `${intakeStoragePrefix}${userId}.${workspaceId}`;
@@ -168,8 +181,16 @@ export function LeadIntake({ workspaceId, userId, companies, people, members, fi
         {customFields('person')}
       </>}
       <label className="field">Deal name<AppInput name="name" required maxLength={120} /></label>
-      <label className="field">Follow-up owner<select name="assigneeId" aria-label="Follow-up owner" required defaultValue="">
-        <option value="">Choose a teammate</option>{members.filter(member => member.role === 'Admin' || member.role === 'Member').map(member => <option key={member.id} value={member.id}>{member.email}</option>)}
+      {territories.length > 0 && <label className="field">Territory
+        <select name="territory" value={territory} onChange={event => setTerritory(event.target.value)}>
+          <option value="">Manual assignment</option>
+          {territories.map(item => <option key={item.name}>{item.name}</option>)}
+        </select>
+      </label>}
+      {territoryError && <p className="muted" role="status">Territories unavailable. Choose a follow-up owner manually.</p>}
+      <label className="field">{territory ? 'Fallback follow-up owner' : 'Follow-up owner'}
+        <select name="assigneeId" required={!territory} defaultValue="">
+        <option value="">{territory ? 'No manual fallback' : 'Choose a teammate'}</option>{members.filter(member => member.role === 'Admin' || member.role === 'Member').map(member => <option key={member.id} value={member.id}>{member.email}</option>)}
       </select></label>
       <label className="field">Due date<AppInput name="dueDate" type="date" required /></label>
       {customFields('deal')}
@@ -231,10 +252,14 @@ export function IntakeHandoff({ workspaceId, dealId, userId, admin, members, tas
   const completed = tasks.find(task => task.id === result?.taskId && task.done);
   const canManage = admin || result?.assigneeId === userId;
   const owner = members.find(member => member.id === result?.assigneeId);
+  const originalOwner = members.find(member => member.id === result?.assignedOwnerId);
   const resolver = members.find(member => member.id === result?.resolvedBy);
   return <section>
     <h3>Lead handoff</h3>
     {owner && <p>Follow-up owner: {owner.email}</p>}
+    {result?.routingReason && <p>Routing reason: {result.routingReason}
+      {originalOwner && originalOwner.id !== owner?.id && <> Originally assigned to {originalOwner.email}.</>}
+    </p>}
     {result?.outcome && <div>
       <p><strong>{result.outcome}</strong> · {result.reason}</p>
       {result.cancelledAt && <p>Intake reminder cancelled.</p>}

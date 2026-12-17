@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { Client } from 'pg';
 import { GET as crmGet, POST as crmPost, PATCH as crmPatch, DELETE as crmDelete } from '../app/api/crm/route';
+import { GET as rosterGet, POST as rosterPost } from '../app/api/intake-territories/route';
 import { GET as authGet, POST as authPost } from './support/auth-fixture';
 import { GET as productivityGet } from '../app/api/productivity/route';
 import { GET as reportsGet } from '../app/api/reports/route';
@@ -170,6 +171,77 @@ try {
   assert.deepEqual(after.find((item: any) => item.id === completed.data.taskId), done.data);
   assert.ok(!after.some((item: any) => [first.data.taskId, takeover.data.taskId].includes(item.id)));
   assert.ok(!(await inbox()).data.notifications.some((item: any) => item.taskId === first.data.taskId));
+  const roster = (name: string, memberIds: string[]) => ({ action: 'save', name, memberIds, version: null });
+  const north = roster('Fictional North', [users[0], users[1]]);
+  const south = roster('Fictional South', [users[1]]);
+  const saveRoster = (body: object, cookie = owner.cookie, workspaceId = owner.workspaceId) =>
+    call(rosterPost, 'POST', body, cookie, workspaceId);
+  assert.equal((await saveRoster(north, viewer.cookie)).response.status, 403);
+  assert.equal((await saveRoster(north, viewer.cookie, viewer.workspaceId)).response.status, 409);
+  assert.equal((await saveRoster(north)).response.status, 200);
+  assert.equal((await saveRoster(south)).response.status, 200);
+  assert.equal((await saveRoster({ ...north, name: 'fictional north' })).response.status, 409);
+  const listed = await call(rosterGet, 'GET', undefined, owner.cookie, owner.workspaceId);
+  assert.deepEqual(listed.data.territories.map((item: { name: string }) => item.name), [north.name, south.name]);
+  assert.deepEqual((await call(rosterGet, 'GET', undefined, viewer.cookie, owner.workspaceId)).data.territories,
+    [{ name: north.name }, { name: south.name }]);
+  assert.deepEqual((await call(rosterGet, 'GET', undefined, viewer.cookie, viewer.workspaceId)).data.territories, []);
+
+  const enquiry = (territory: string, label: string, assigneeId = '') => ({
+    ...existing, requestId: randomUUID(), name: 'Fictional routed intake ' + label, territory, assigneeId,
+  });
+  const routed = async (body: ReturnType<typeof enquiry>, expected = 201) => {
+    const result = await submit(body);
+    assert.equal(result.response.status, expected);
+    return result.data;
+  };
+  const firstEnquiry = enquiry(north.name, '1', users[1]);
+  const firstRouted = await routed(firstEnquiry);
+  assert.deepEqual(await routed(firstEnquiry, 200), firstRouted);
+  await routed({ ...firstEnquiry, territory: south.name }, 409);
+  const otherRouted = await routed(enquiry(south.name, 'South'));
+  await routed({ ...enquiry(north.name, 'Rejected'), personId: 2147483647 }, 404);
+  const secondRouted = await routed(enquiry('fictional north', '2'));
+  const thirdRouted = await routed(enquiry(north.name, '3'));
+  assert.deepEqual([firstRouted.assigneeId, secondRouted.assigneeId, thirdRouted.assigneeId, otherRouted.assigneeId],
+    [users[0], users[1], users[0], users[1]]);
+  const parallel = await Promise.all([routed(enquiry(north.name, '4')), routed(enquiry(north.name, '5'))]);
+  assert.deepEqual(parallel.map(row => row.assigneeId).sort(), [...users].sort());
+  const savedRouting = (await call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId)).data;
+  for (const result of [firstRouted, secondRouted, thirdRouted, otherRouted, ...parallel]) {
+    assert.deepEqual((await read(result.dealId)).data, result);
+    assert.equal(result.assignedOwnerId, result.assigneeId);
+    const expectedEmail = emails[users.indexOf(result.assigneeId)];
+    const persisted = savedRouting.deals.find((row: { id: number }) => row.id === result.dealId);
+    assert.equal(persisted.owner, expectedEmail);
+    assert.equal(savedRouting.deals.filter((row: { name: string }) => row.name === persisted.name).length, 1);
+    assert.deepEqual(savedRouting.tasks.filter((row: { targetType: string; targetId: number }) => row.targetType === 'deal' && row.targetId === result.dealId)
+      .map((row: { id: number; assigneeId: string }) => [row.id, row.assigneeId]), [[result.taskId, result.assigneeId]]);
+  }
+  assert.equal(secondRouted.routingReason, 'Territory rotation: Fictional North.');
+  assert.equal((await routed(enquiry('Fictional unlisted', 'No roster', users[0]))).routingReason,
+    'Manual fallback: no roster for Fictional unlisted.');
+  const setSecondRole = (role: 'Viewer' | 'Member') =>
+    call(authPost, 'POST', { action: 'setMember', email: emails[1], role }, owner.cookie, owner.workspaceId);
+  assert.equal((await setSecondRole('Viewer')).response.status, 200);
+  assert.equal((await call(rosterGet, 'GET', undefined, viewer.cookie, owner.workspaceId)).response.status, 403);
+  assert.equal((await saveRoster(north, viewer.cookie)).response.status, 403);
+  assert.equal((await call(crmPost, 'POST', { ...enquiry(north.name, 'Viewer'), preparedBy: users[1] },
+    viewer.cookie, owner.workspaceId)).response.status, 403);
+  assert.equal((await call(crmGet, 'GET', undefined, viewer.cookie, owner.workspaceId, `?intake=${firstRouted.dealId}`)).response.status, 403);
+  const nextNorth = await routed(enquiry(north.name, 'Skip ineligible'));
+  assert.equal(nextNorth.assigneeId, users[0]);
+  await routed(enquiry(south.name, 'No fallback'), 409);
+  const fallback = await routed(enquiry(south.name, 'No eligible', users[0]));
+  assert.equal(fallback.assigneeId, users[0]);
+  assert.equal(fallback.routingReason, 'Manual fallback: no eligible members in Fictional South.');
+  assert.equal((await setSecondRole('Member')).response.status, 200);
+  const savedSouth = listed.data.territories.find((item: { name: string }) => item.name === south.name);
+  assert.equal((await saveRoster({ ...savedSouth, action: 'save', memberIds: [users[0]] })).response.status, 200);
+  assert.equal((await saveRoster({ ...savedSouth, action: 'remove' })).response.status, 409);
+  assert.deepEqual(await routed(firstEnquiry, 200), firstRouted);
+  console.log('Territory intake passed: ordered and independent rotation, atomic failed writes, retries, concurrent owners, persisted reasons, fallback and role isolation.');
+
   const archive = (id: number, version: number) => call(crmDelete, 'DELETE', { type: 'task', id, version }, viewer.cookie, owner.workspaceId);
   assert.equal((await archive(reused.data.taskId, 1)).response.status, 409);
   const archivePayload = { workspaceId: owner.workspaceId, dealId: deal.data.id };

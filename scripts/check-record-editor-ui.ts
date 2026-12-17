@@ -45,6 +45,29 @@ async function main() {
     await page.goto(new URL(`/?workspace=${workspace}`, origin).href);
     await page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }).waitFor();
     await checkIntakeRecovery({ page, origin, company: clinic, person: prospect, user, readCrm: () => request('get', '/api/crm') });
+    await page.getByRole('button', { name: /, workspace settings$/ }).click();
+    const settings = page.getByRole('dialog', { name: 'Workspace settings' });
+    await settings.getByLabel('Territory name', { exact: true }).fill('Fictional browser territory');
+    await settings.getByRole('checkbox', { name: account.user.email, exact: true }).check();
+    await settings.getByRole('button', { name: 'Save territory roster', exact: true }).click();
+    await settings.getByRole('status').filter({ hasText: 'Territory roster saved.' }).waitFor();
+    await settings.getByRole('button', { name: 'Close dialog', exact: true }).click();
+
+    await page.getByRole('navigation', { name: 'Workspace', exact: true }).getByRole('button', { name: 'Deals', exact: true }).click();
+    await page.getByRole('button', { name: 'Lead intake', exact: true }).click();
+    const intake = page.getByRole('dialog', { name: 'Lead intake', exact: true });
+    await intake.getByLabel('Company', { exact: true }).selectOption(String(clinic.id));
+    await intake.getByLabel('Contact', { exact: true }).selectOption(String(prospect.id));
+    await intake.getByLabel('Deal name', { exact: true }).fill('Fictional browser routed deal');
+    await intake.getByLabel('Territory', { exact: true }).selectOption('Fictional browser territory');
+    await intake.getByLabel('Due date', { exact: true }).fill('2027-03-05');
+    await intake.getByRole('button', { name: 'Create intake', exact: true }).click();
+    const routedRecord = page.getByRole('dialog', { name: 'Record details', exact: true });
+    await routedRecord.getByRole('heading', { name: 'Fictional browser routed deal', exact: true }).waitFor();
+    const reason = routedRecord.getByText('Routing reason: Territory rotation: Fictional browser territory.', { exact: true });
+    await reason.waitFor();
+    await page.reload();
+    await reason.waitFor();
     await page.goto(new URL(`/?workspace=${workspace}`, origin).href);
     await page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }).waitFor();
     for (const width of [1440, 1024]) {

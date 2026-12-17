@@ -40,6 +40,16 @@ function stubModule(t, path, stubs) {
   t.after(() => { entry.exports = original; });
 }
 
+test('territory rotation wraps, skips ineligible members, and advances only for an eligible owner', () => {
+  const { nextRosterMember } = require('../shared/intake-territories.ts');
+  const members = ['alex', 'robin', 'jo'];
+  const eligible = new Set(['alex', 'jo']);
+  assert.deepEqual(nextRosterMember(members, 0, eligible), { memberId: 'alex', nextIndex: 1 });
+  assert.deepEqual(nextRosterMember(members, 1, eligible), { memberId: 'jo', nextIndex: 0 });
+  assert.deepEqual(nextRosterMember(members, 2, new Set(['alex'])), { memberId: 'alex', nextIndex: 1 });
+  assert.equal(nextRosterMember(members, 1, new Set()), null);
+});
+
 test('auth enforces the request byte limit before using the database or managed identity', async t => {
   const getDb = t.mock.fn();
   const verifiedIdentity = t.mock.fn();

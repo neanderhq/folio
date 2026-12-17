@@ -23,7 +23,7 @@ async function request(path, expected, method = 'GET', body) {
   return response;
 }
 
-async function checkStageRoles(settings, transition, asMember, pipeline) {
+async function checkStageRoles(settings, transition, asMember, pipeline, admin) {
   const address = `folio-stage-${run}@${email.split('@')[1]}`;
   const credentials = { address, password: randomUUID() + 'aA1!' };
   const inbox = await mail('/accounts', 201, { method: 'POST', body: credentials });
@@ -52,11 +52,98 @@ async function checkStageRoles(settings, transition, asMember, pipeline) {
     await request('/api/crm', 200);
     await request('/api/custom-fields', 403, 'PATCH', settings);
     await request('/api/crm', 403, 'PATCH', { ...transition, version: moved.version, stage: 'Discovery' });
+    const territoryFixture = await verifyIntakeRouting({ admin, adminCookie, memberCookie, address });
     await request('/api/auth', 200, 'POST', { action: 'logout' });
-    return moved;
+    return { moved, territoryFixture };
   } finally {
     cookie = adminCookie;
     await mail('/accounts/' + encodeURIComponent(inbox.id), 204, { token, method: 'DELETE' });
+  }
+}
+
+async function verifyIntakeRouting({ admin, adminCookie, memberCookie, address }) {
+  const home = workspaceId;
+  const crm = async (status, method = 'GET', body, query = '') =>
+    (await request('/api/crm' + query, status, method, body)).json();
+  const roster = (name, memberIds, status = 200) => request('/api/intake-territories', status, 'POST', {
+    action: 'save', name, memberIds, version: null,
+  });
+  try {
+    cookie = adminCookie;
+    const { workspace } = await (await request('/api/auth', 201, 'POST', {
+      action: 'createWorkspace', name: 'Fictional territory intake',
+    })).json();
+    workspaceId = workspace.id;
+    const invitation = await (await request('/api/invitations', 201, 'POST', {
+      action: 'invite', email: address, role: 'Member',
+    })).json();
+    const invite = new URL(invitation.inviteUrl);
+    assert.equal(invite.origin, origin.origin);
+    const token = invite.searchParams.get('invite');
+    assert.ok(token, 'Territory workspace invitation token');
+    cookie = memberCookie;
+    await request('/api/invitations', 200, 'POST', { action: 'accept', token });
+    const { user: member } = await (await request('/api/auth', 200)).json();
+    const north = 'Fictional North', south = 'Fictional South';
+    await roster(north, [admin.id, member.id], 403);
+    cookie = adminCookie;
+    await roster(north, [admin.id, member.id]);
+    await roster(south, [member.id]);
+    const company = await crm(201, 'POST', { type: 'company', name: 'Fictional routing company' });
+    const person = await crm(201, 'POST', { type: 'person', companyId: company.id, name: 'Fictional routing contact' });
+    const input = (territory, label, assigneeId) => ({
+      type: 'intake', preparedBy: admin.id, requestId: randomUUID(), companyId: company.id, personId: person.id,
+      name: 'Fictional routed enquiry ' + label, dueDate: '2027-03-05', territory, assigneeId,
+    });
+    const firstInput = input(north, '1', member.id);
+    const first = await crm(201, 'POST', firstInput);
+    assert.deepEqual(await crm(200, 'POST', firstInput), first, 'Replay preserves the original owner and intake IDs');
+    const other = await crm(201, 'POST', input(south, 'South'));
+    const second = await crm(201, 'POST', input(north, '2'));
+    const third = await crm(201, 'POST', input(north, '3'));
+    assert.deepEqual([first.assignedOwnerId, second.assignedOwnerId, third.assignedOwnerId, other.assignedOwnerId],
+      [admin.id, member.id, admin.id, member.id], 'Each territory rotates independently and replay consumes no slot');
+    const concurrent = await Promise.all(['4', '5'].map(label => crm(201, 'POST', input(north, label))));
+    assert.deepEqual(concurrent.map(row => row.assignedOwnerId).sort(), [admin.id, member.id].sort(),
+      'Concurrent intakes use distinct slots in the rotation');
+
+    const records = await crm(200);
+    for (const result of [first, other, second, third, ...concurrent]) {
+      const saved = await crm(200, 'GET', undefined, '?intake=' + result.dealId);
+      assert.deepEqual(saved, result, 'Routing receipt survives a fresh read');
+      assert.equal(saved.routingReason, 'Territory rotation: ' + (result === other ? south : north) + '.');
+      const deal = records.deals.find(row => row.id === result.dealId);
+      assert.equal(deal.owner, (result.assignedOwnerId === admin.id ? admin.email : member.email).slice(0, 80));
+      assert.equal(records.deals.filter(row => row.name === deal.name).length, 1);
+      assert.deepEqual(records.tasks.filter(row => row.targetType === 'deal' && row.targetId === deal.id)
+        .map(row => [row.id, row.assigneeId]), [[result.taskId, result.assignedOwnerId]], 'One first task belongs to the routed owner');
+    }
+    const missing = await crm(201, 'POST', input('Fictional Unlisted', 'Unlisted', member.id));
+    assert.equal(missing.assignedOwnerId, member.id);
+    assert.equal(missing.routingReason, 'Manual fallback: no roster for Fictional Unlisted.');
+    await request('/api/auth', 200, 'POST', { action: 'setMember', email: address, role: 'Viewer' });
+    const eligible = await crm(201, 'POST', input(north, 'Skip inactive'));
+    assert.equal(eligible.assignedOwnerId, admin.id, 'Downgraded member is skipped');
+    await crm(409, 'POST', input(south, 'No fallback'));
+    const fallback = await crm(201, 'POST', input(south, 'No eligible members', admin.id));
+    assert.equal(fallback.assignedOwnerId, admin.id);
+    assert.equal(fallback.routingReason, 'Manual fallback: no eligible members in Fictional South.');
+    cookie = memberCookie;
+    await request('/api/intake-territories', 403);
+    await roster(north, [admin.id], 403);
+    await crm(403, 'POST', { ...input(north, 'Viewer'), preparedBy: member.id });
+    await crm(403, 'GET', undefined, '?intake=' + first.dealId);
+    cookie = adminCookie;
+    for (const [result, outcome] of [[first, 'Booked'], [third, 'Taken over']]) {
+      const handoff = await crm(200, 'PATCH', { type: 'intake', id: result.dealId, outcome, reason: 'Fictional routing handoff' });
+      assert.equal(handoff.outcome, outcome);
+      assert.equal(handoff.routingReason, result.routingReason);
+      assert.ok(handoff.cancelledAt, 'Handoff cancels the first reminder');
+    }
+    return { workspaceId, dealId: second.dealId, name: 'Fictional routed enquiry 2', routingReason: second.routingReason };
+  } finally {
+    workspaceId = home;
+    cookie = memberCookie;
   }
 }
 
@@ -339,7 +426,7 @@ try {
   const readDeal = async () => (await crm(200)).deals.find(deal => deal.id === gated.id);
   const readTasks = async () => (await crm(200)).tasks.filter(task => task.targetType === 'deal' && task.targetId === gated.id);
   const correction = { ...transition, customValues: { [qualification.id]: false } };
-  const moved = await checkStageRoles(settings, transition, async () => {
+  const { moved, territoryFixture } = await checkStageRoles(settings, transition, async () => {
     const invalid = await crm(422, 'PATCH', transition);
     assert.deepEqual(invalid.missingStageFields, ['Qualification confirmed'], 'Report the missing field and accept a zero expected value');
     assert.deepEqual(await readDeal(), gated, 'Rejected Member transition preserves the persisted deal');
@@ -349,7 +436,7 @@ try {
     await crm(409, 'PATCH', correction);
     await crm(200, 'PATCH', { ...correction, version: saved.version });
     return saved;
-  }, namedPipelines.first);
+  }, namedPipelines.first, profile.user);
   assert.deepEqual(await readDeal(), moved, 'Corrected deal persists unchanged after retry');
   const events = await history();
   assert.equal(events.length, beforeEvents.length + 1);
@@ -474,10 +561,10 @@ try {
     const makeStale = ({ id, version }) => crm(200, 'PATCH', { type: 'deal', id, version, owner: 'Changed during browser preview' });
     await checkHostedIntake({
       origin: origin.origin, cookie, workspaceId, company, person, user: profile.user.id, readCrm: () => crm(200), browserDeal,
-      stageBatch: { name: batchName, deals: batchDeals, unrelated, makeStale }, namedPipelines,
+      stageBatch: { name: batchName, deals: batchDeals, unrelated, makeStale }, namedPipelines, territoryFixture,
     });
   }
-  reference += '; distinct named pipelines, scoped move and follow-ups, history rename snapshots and retirement guard; stage requirements reject atomically and persist zero/false with one follow-up across retries; lead intake replay and both handoff outcomes';
+  reference += '; distinct named pipelines, scoped move and follow-ups, history rename snapshots and retirement guard; stage requirements reject atomically and persist zero/false with one follow-up across retries; lead intake replay and both handoff outcomes; territory intake rotation across two rosters, one persisted owner and task, routing reason, replay, concurrent assignment, inactive exclusion, manual fallback and Viewer denial';
 } finally {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
 }
