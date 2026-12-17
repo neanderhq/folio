@@ -1,3 +1,4 @@
+import { dealTeamScope } from '../../../server/record-visibility';
 import { NextResponse } from 'next/server';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { getDb } from '../../../server/db';
@@ -29,14 +30,14 @@ async function bodyOf(request: Request) {
 }
 export async function GET(request: Request) {
   try {
-    const { workspaceId, role } = await workspaceAccess(request);
+    const { workspaceId, role, user } = await workspaceAccess(request);
     const db = getDb();
     const [fields, values, requirements] = await Promise.all([
       db.select().from(customFields).where(eq(customFields.workspaceId, workspaceId)).orderBy(customFields.createdAt, customFields.id),
       db.select({ fieldId: customValues.fieldId, recordId: customValues.recordId, value: customValues.value }).from(customValues).innerJoin(customFields, and(eq(customFields.id, customValues.fieldId), eq(customFields.workspaceId, workspaceId))).where(eq(customValues.workspaceId, workspaceId)),
       db.select().from(dealStageRequirements).where(eq(dealStageRequirements.workspaceId, workspaceId)),
     ]);
-    const visible = await activeRecordIds(workspaceId, role);
+    const visible = await activeRecordIds(workspaceId, role, user.id);
     const typeByField = new Map(fields.map(field => [field.id, field.objectType]));
     const active = new Set([...Object.keys(dealFields), ...fields.filter(field => field.objectType === 'deal' && !field.archivedAt).map(field => field.id)]);
     return NextResponse.json({ fields, values: values.filter(value => visible(typeByField.get(value.fieldId) || '', value.recordId)),
@@ -111,7 +112,7 @@ export async function PATCH(request: Request) {
 export async function PUT(request: Request) {
   try {
     sameOrigin(request);
-    const { workspaceId } = await workspaceAccess(request, true);
+    const { workspaceId, user } = await workspaceAccess(request, true);
     const body = await bodyOf(request);
     const type = objectType(body.objectType), recordId = Number(body.recordId), version = Number(body.version);
     if (!Number.isSafeInteger(recordId) || recordId <= 0 || !Number.isSafeInteger(version) || version <= 0 || !body.values || typeof body.values !== 'object' || Array.isArray(body.values) || !Object.keys(body.values).length) throw new CustomFieldError('Choose a record, version, and field values.');
@@ -119,7 +120,7 @@ export async function PUT(request: Request) {
     const result = await getDb().transaction(async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${workspaceId}), 73921)`);
       await tx.execute(customLock(workspaceId));
-      const [record] = await tx.select().from(table).where(and(eq(table.id, recordId), eq(table.workspaceId, workspaceId), isNull(table.deletedAt))).for('update').limit(1);
+      const [record] = await tx.select().from(table).where(and(eq(table.id, recordId), eq(table.workspaceId, workspaceId), isNull(table.deletedAt), type === 'deal' ? dealTeamScope(user.id, 'write') : undefined)).for('update').limit(1);
       if (!record) throw new CustomFieldError('Record not found.', 404);
       if (record.version !== version) throw new CustomFieldError('This record changed since you opened it. Your custom field draft is still here; load the latest version before saving.', 409);
       const changed = await saveCustomValues(tx, workspaceId, type, recordId, body.values, false);

@@ -203,7 +203,7 @@ async function checkStageBatch({ page, readCrm, stageBatch, check }) {
   await page.reload();
 }
 
-export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal, stageBatch, namedPipelines, territoryFixture }) {
+export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal, stageBatch, namedPipelines, territoryFixture, teamFixture }) {
   const runtime = '/certification-browser/probe.mjs';
   const { verifyBrowser } = await import(runtime);
   await verifyBrowser({ origin, cookie, scenario: 'folio-intake-booking-recovery' }, async (page, check) => {
@@ -301,6 +301,26 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
       await page.reload();
       await reason.waitFor();
       check('intake-routing-reason-after-reload', true);
+      await page.goto(start.href);
+    }
+    if (teamFixture) {
+      const record = new URL('/', origin);
+      record.search = new URLSearchParams({
+        workspace: teamFixture.workspaceId, recordType: 'deal', recordId: String(teamFixture.dealId),
+      }).toString();
+      await page.goto(record.href);
+      const details = page.getByRole('dialog', { name: 'Record details', exact: true });
+      const title = details.getByRole('heading', { name: teamFixture.name, exact: true });
+      await title.waitFor();
+      await page.reload();
+      await title.waitFor();
+      assert.equal(await details.getByLabel('Pipeline stage', { exact: true }).isDisabled(), true);
+      await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
+      await page.getByRole('button', { name: 'Search ⌘ K', exact: true }).click();
+      const search = page.getByRole('dialog', { name: 'Search workspace', exact: true });
+      await search.getByRole('searchbox', { name: 'Search loaded records', exact: true }).fill(teamFixture.name);
+      await search.getByRole('button', { name: teamFixture.name + ' · Fictional sales company', exact: true }).waitFor();
+      check('admin-deal-scope-read-only', true);
       await page.goto(start.href);
     }
     await checkIntakeDraftSignOut({ page, origin, company, person, user });

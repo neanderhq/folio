@@ -6,15 +6,15 @@ import { getDb } from '../../../server/db';
 import { readBodyText } from '../../../server/request-body';
 import { deals, followupExecutions, followupRules, memberships, users } from '../../../server/schema';
 import { followupLock, ruleInput, writableAssignee } from '../../../server/followups';
-import { visibleToRole } from '../../../server/record-visibility';
+import { dealTeamScope, visibleToRole } from '../../../server/record-visibility';
 export const dynamic = 'force-dynamic';
 const fail = (e: unknown) => e instanceof AccessError ? NextResponse.json({ error: e.message }, { status: e.status }) : NextResponse.json({ error: 'Follow-ups could not be saved. No partial changes were saved; retry after checking the rule.' }, { status: 503 });
 export async function GET(request: Request) { try {
-  const { workspaceId, role } = await workspaceAccess(request), db = getDb();
+  const { workspaceId, role, user } = await workspaceAccess(request), db = getDb();
   const [rules, history, members] = await Promise.all([
     db.select().from(followupRules).where(eq(followupRules.workspaceId, workspaceId)).orderBy(followupRules.name),
     db.select({ id: followupExecutions.id, ruleVersion: followupExecutions.ruleVersion, taskId: followupExecutions.taskId, snapshot: followupExecutions.snapshot, createdAt: followupExecutions.createdAt, dealId: deals.id, dealName: deals.name, deletedAt: deals.deletedAt }).from(followupExecutions).innerJoin(deals, and(eq(deals.id, followupExecutions.dealId), eq(deals.workspaceId, workspaceId)))
-      .where(and(eq(followupExecutions.workspaceId, workspaceId), visibleToRole(deals, role)))
+      .where(and(eq(followupExecutions.workspaceId, workspaceId), visibleToRole(deals, role), dealTeamScope(user.id)))
       .orderBy(desc(followupExecutions.id)).limit(100),
     db.select({ id: users.id, email: users.email, role: memberships.role }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.workspaceId, workspaceId)).orderBy(users.email),
   ]);

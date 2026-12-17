@@ -1,3 +1,4 @@
+import { dealTeamScope } from './record-visibility';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { and, eq, gt, inArray, notExists } from 'drizzle-orm';
 import { NOTE_CSV_FIELDS, NOTE_CSV_MAX_ROWS, type NoteCounts, type NoteRowOutcome, type NoteTarget, type parseCsv } from '../shared/csv';
@@ -78,13 +79,13 @@ function readRows({ headers, rows }: Parsed, mapping: Record<string, string>): P
 const targetKey = ({ type, id }: NoteTarget) => `${type}:${id}`;
 const mappingKey = (sourceNoteId: string, type: string, id: number) => JSON.stringify([sourceNoteId, type, id]);
 
-async function plan(reader: Db | Tx, workspaceId: string, rows: Planned[], reviewed?: Set<number>) {
+async function plan(reader: Db | Tx, workspaceId: string, actorId: string, rows: Planned[], reviewed?: Set<number>) {
   const candidates = rows.flatMap(row => row.candidate ? [row.candidate] : []);
   if (!candidates.length) return rows;
   const ids = (type: NoteTarget['type']) => candidates.filter(value => value.target.type === type).map(value => value.target.id);
   const targets = (table: typeof people | typeof deals, keys: number[]) => keys.length
     ? reader.select({ id: table.id, name: table.name, deletedAt: table.deletedAt }).from(table)
-      .where(and(eq(table.workspaceId, workspaceId), inArray(table.id, keys)))
+      .where(and(eq(table.workspaceId, workspaceId), inArray(table.id, keys), table === deals ? dealTeamScope(actorId, 'write') : undefined))
     : [];
   const [contacts, opportunities, previous, presentNotes] = await Promise.all([
     targets(people, ids('person')),
@@ -176,7 +177,7 @@ export async function transferNotes(options: {
   )).limit(1);
   if (!authenticated) throw new AccessError('Sign in to continue.', 401);
   if (action === 'preview') {
-    const planned = await db.transaction(tx => plan(tx, workspaceId, rows), { isolationLevel: 'repeatable read', accessMode: 'read only' });
+    const planned = await db.transaction(tx => plan(tx, workspaceId, actorId, rows), { isolationLevel: 'repeatable read', accessMode: 'read only' });
     const eligible = planned.filter(row => row.action !== 'error').map(row => row.row).join(',');
     const token = `${eligible}.${signature(authenticated.id, workspaceId, text, mapping, eligible).toString('hex')}`;
     return { ...receipt('preview', planned), review: token };
@@ -193,7 +194,7 @@ export async function transferNotes(options: {
       .where(and(eq(memberships.workspaceId, workspaceId), eq(memberships.userId, actorId))).for('share');
     if (member?.role !== 'Admin' && member?.role !== 'Member') throw new AccessError('You cannot import notes into this workspace.', 403);
 
-    const planned = await plan(tx, workspaceId, rows, reviewed);
+    const planned = await plan(tx, workspaceId, actorId, rows, reviewed);
     const mappings: (typeof noteImports.$inferInsert)[] = [];
     const audit: (typeof recordChanges.$inferInsert)[] = [];
     for (const row of planned) {

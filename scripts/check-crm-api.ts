@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { Client } from 'pg';
 import { GET as crmGet, POST as crmPost, PATCH as crmPatch, DELETE as crmDelete } from '../app/api/crm/route';
+import { POST as salesTeamsPost } from '../app/api/sales-teams/route';
+import { GET as historyGet } from '../app/api/deals/history/route';
 import { GET as rosterGet, POST as rosterPost } from '../app/api/intake-territories/route';
 import { GET as authGet, POST as authPost } from './support/auth-fixture';
 import { GET as productivityGet } from '../app/api/productivity/route';
@@ -76,6 +78,41 @@ try {
   assert.equal(records.data.deals[0].stage, 'Proposal'); assert.equal(records.data.tasks[0].done, true); assert.equal(records.data.notes[0].body, 'Test note');
   assert.equal((await call(crmDelete, 'DELETE', { type: 'note', id: note.data.id, version: note.data.version }, owner.cookie, owner.workspaceId)).response.status, 200);
   assert.equal((await call(crmDelete, 'DELETE', { type: 'task', id: task.data.id, version: task.data.version + 1 }, owner.cookie, owner.workspaceId)).response.status, 200);
+  const saveTeam = (name: string, memberIds: string[]) =>
+    call(salesTeamsPost, 'POST', { action: 'save', name, memberIds }, owner.cookie, owner.workspaceId);
+  const memberTeam = await saveTeam('Fictional field team', [users[1]]);
+  const otherTeam = await saveTeam('Fictional desk team', []);
+  assert.equal(memberTeam.response.status, 201);
+  assert.equal(otherTeam.response.status, 201);
+  const assign = (teamId: string | null, version: number, cookie = owner.cookie, workspaceId = owner.workspaceId) =>
+    call(salesTeamsPost, 'POST', { action: 'assign', dealId: deal.data.id, teamId, version }, cookie, workspaceId);
+  const getMemberCrm = () => call(crmGet, 'GET', undefined, viewer.cookie, owner.workspaceId);
+  const teamTask = await call(crmPost, 'POST', {
+    type: 'task', targetType: 'deal', targetId: deal.data.id, title: 'Team task', assigneeId: users[1],
+  }, owner.cookie, owner.workspaceId);
+  assert.equal(teamTask.response.status, 201);
+  const scoped = await assign(memberTeam.data.id, deal.data.version + 1);
+  assert.equal(scoped.response.status, 200);
+  assert.equal((await assign(otherTeam.data.id, scoped.data.version, viewer.cookie)).response.status, 403);
+  assert.equal((await assign(otherTeam.data.id, scoped.data.version, viewer.cookie, viewer.workspaceId)).response.status, 404);
+  assert.deepEqual((await getMemberCrm()).data.deals.map((item: { id: number }) => item.id), [deal.data.id]);
+  const adminView = await call(crmGet, 'GET', undefined, owner.cookie, owner.workspaceId);
+  assert.deepEqual(adminView.data.readOnlyDealIds, [deal.data.id]);
+  const edit = { type: 'deal', id: deal.data.id, owner: 'Fictional field representative', version: scoped.data.version };
+  assert.equal((await call(crmPatch, 'PATCH', edit, owner.cookie, owner.workspaceId)).response.status, 404);
+  const edited = await call(crmPatch, 'PATCH', edit, viewer.cookie, owner.workspaceId);
+  assert.equal(edited.response.status, 200);
+  const transferred = await assign(otherTeam.data.id, edited.data.version);
+  assert.equal(transferred.response.status, 200);
+  assert.deepEqual((await getMemberCrm()).data.deals, []);
+  assert.deepEqual((await getMemberCrm()).data.tasks, []);
+  assert.equal((await call(historyGet, 'GET', undefined, viewer.cookie, owner.workspaceId, `?dealId=${deal.data.id}`)).response.status, 404);
+  assert.equal((await call(productivityGet, 'GET', undefined, viewer.cookie, owner.workspaceId)).data.unreadCount, 0);
+  assert.equal((await call(crmPatch, 'PATCH', { type: 'task', id: teamTask.data.id, version: 1, done: true }, viewer.cookie, owner.workspaceId)).response.status, 404);
+  assert.equal((await assign(null, transferred.data.version)).response.status, 200);
+  assert.deepEqual((await getMemberCrm()).data.deals.map((item: { id: number }) => item.id), [deal.data.id]);
+  assert.equal((await call(crmDelete, 'DELETE', { type: 'task', id: teamTask.data.id, version: 1 }, owner.cookie, owner.workspaceId)).response.status, 200);
+  console.log('Sales team scope passed: Admin read-only access, team writes, workspace boundaries, and linked access revoked on transfer.');
   const privateCompany = await call(crmPost, 'POST', { type: 'company', name: 'Other private company' }, viewer.cookie, viewer.workspaceId);
   assert.equal(privateCompany.response.status, 201);
   assert.equal((await call(crmPost, 'POST', { type: 'person', name: 'Cross workspace link', companyId: privateCompany.data.id }, owner.cookie, owner.workspaceId)).response.status, 409);

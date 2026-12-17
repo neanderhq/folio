@@ -7,7 +7,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { getDb } from './db';
 import { customLock } from './custom-fields';
 import type { Role } from './auth';
-import { visibleToRole } from './record-visibility';
+import { dealTeamScope, visibleToRole } from './record-visibility';
 import { companies, people, deals, dealStageEvents, noteImports, notes, tasks, crmLists, crmListEntries, crmListGrants, customFields, customValues, recordChanges, recordLifecycleEvents, leadIntakes, memberships } from './schema';
 
 import { checkStageRequirements } from './stage-requirements';
@@ -39,9 +39,9 @@ export function recordVersion(value: unknown) {
   return parsed;
 }
 const lock = (workspaceId: string) => sql`select pg_advisory_xact_lock(hashtext(${workspaceId}), 73921)`;
-async function getRecord(tx: Tx, workspaceId: string, type: RecordType, id: number) {
+async function getRecord(tx: Tx, workspaceId: string, type: RecordType, id: number, actorId?: string) {
   const table = tables[type];
-  const [row] = await tx.select().from(table).where(and(eq(table.id, id), eq(table.workspaceId, workspaceId))).limit(1);
+  const [row] = await tx.select().from(table).where(and(eq(table.id, id), eq(table.workspaceId, workspaceId), type === 'deal' && actorId ? dealTeamScope(actorId, 'write') : undefined)).limit(1);
   if (!row) throw new LifecycleError('Record not found.', 404);
   return row;
 }
@@ -71,9 +71,17 @@ async function fieldValues(tx: Tx, workspaceId: string, type: RecordType, source
 }
 export async function previewMerge(tx: Tx, workspaceId: string, userId: string, type: RecordType, sourceId: number, targetId: number) {
   if (sourceId === targetId) throw new LifecycleError('Choose two different records.');
-  const source = await getRecord(tx, workspaceId, type, sourceId);
-  const target = await getRecord(tx, workspaceId, type, targetId);
+  const source = await getRecord(tx, workspaceId, type, sourceId, userId);
+  const target = await getRecord(tx, workspaceId, type, targetId, userId);
   active(source); active(target);
+  if (type !== 'deal') {
+    const linked = type === 'company' ? deals.companyId : deals.personId;
+    const [restricted] = await tx.select({ id: deals.id }).from(deals).where(and(
+      eq(deals.workspaceId, workspaceId), inArray(linked, type === 'company' ? [sourceId] : [sourceId, targetId]),
+      sql`not ${dealTeamScope(userId, 'write')}`,
+    )).limit(1);
+    if (restricted) throw new LifecycleError('You cannot merge these records because of their deal links.', 409);
+  }
   const entries = await listEntries(tx, workspaceId, userId, type, sourceId, targetId);
   const values = await fieldValues(tx, workspaceId, type, sourceId, targetId);
   const dependencies = await dependentCounts(tx, workspaceId, type, sourceId);
@@ -83,6 +91,9 @@ export async function previewMerge(tx: Tx, workspaceId: string, userId: string, 
   let preservedPipeline: { name: string; stage: string } | undefined;
   if (type === 'deal') {
     const sourceDeal = source as typeof deals.$inferSelect, survivor = target as typeof deals.$inferSelect;
+    if (sourceDeal.teamId !== survivor.teamId) {
+      throw new LifecycleError('Set both deals to the same team scope before merging them.', 409);
+    }
     if (sourceDeal.pipelineId !== survivor.pipelineId) {
       const pipeline = await findPipeline(tx, workspaceId, survivor.pipelineId);
       preservedPipeline = { name: pipeline.name, stage: pipeline.stages.find(stage => stage.id === survivor.stage)?.name ?? survivor.stage };
@@ -116,7 +127,7 @@ export async function previewMerge(tx: Tx, workspaceId: string, userId: string, 
 export async function softDelete(workspaceId: string, userId: string, type: RecordType, id: number, version: number) {
   return getDb().transaction(async tx => {
     await tx.execute(lock(workspaceId));
-    const row = await getRecord(tx, workspaceId, type, id);
+    const row = await getRecord(tx, workspaceId, type, id, userId);
     active(row);
     if (row.version !== version) throw new LifecycleError('This record changed. Refresh before deleting it.', 409);
     if (type === 'deal') {
@@ -144,7 +155,7 @@ export async function softDelete(workspaceId: string, userId: string, type: Reco
 export async function restoreRecord(workspaceId: string, userId: string, type: RecordType, id: number, version: number) {
   return getDb().transaction(async tx => {
     await tx.execute(lock(workspaceId));
-    const row = await getRecord(tx, workspaceId, type, id);
+    const row = await getRecord(tx, workspaceId, type, id, userId);
     if (!row.deletedAt || row.mergedIntoId) throw new LifecycleError('Record is not available to restore.', 404);
     if (row.version !== version) throw new LifecycleError('This record changed. Refresh before restoring it.', 409);
     if (row.deletedAt.getTime() + retentionMs < Date.now()) throw new LifecycleError('The 30-day restore window has ended.', 410);
@@ -302,10 +313,10 @@ export async function mergeRecords(workspaceId: string, userId: string, type: Re
     return { type, sourceId, targetId, version: target.version + 1 };
   }, { isolationLevel: 'read committed' });
 }
-export async function resolveRecord(workspaceId: string, type: RecordType, id: number, role: Role, db: ReturnType<typeof getDb> | Tx = getDb()) {
+export async function resolveRecord(workspaceId: string, type: RecordType, id: number, role: Role, userId: string, db: ReturnType<typeof getDb> | Tx = getDb()) {
   let current = id;
   for (let step = 0; step < 20; step++) {
-    const [row] = await db.select({ id: tables[type].id, deletedAt: tables[type].deletedAt, mergedIntoId: tables[type].mergedIntoId }).from(tables[type]).where(and(eq(tables[type].id, current), eq(tables[type].workspaceId, workspaceId), visibleToRole(tables[type], role))).limit(1);
+    const [row] = await db.select({ id: tables[type].id, deletedAt: tables[type].deletedAt, mergedIntoId: tables[type].mergedIntoId }).from(tables[type]).where(and(eq(tables[type].id, current), eq(tables[type].workspaceId, workspaceId), visibleToRole(tables[type], role), type === 'deal' ? dealTeamScope(userId) : undefined)).limit(1);
     if (!row) throw new LifecycleError('Record not found.', 404);
     if (!row.deletedAt) return { type, id: row.id, redirected: row.id !== id };
     if (!row.mergedIntoId) throw new LifecycleError('Record not found.', 404);
@@ -313,21 +324,21 @@ export async function resolveRecord(workspaceId: string, type: RecordType, id: n
   }
   throw new LifecycleError('Record link cannot be resolved.', 409);
 }
-export async function trashRecords(workspaceId: string) {
+export async function trashRecords(workspaceId: string, userId: string) {
   const cutoff = new Date(Date.now() - retentionMs);
   const db = getDb();
   const [c, p, d] = await Promise.all([
     db.select({ id: companies.id, name: companies.name, version: companies.version, deletedAt: companies.deletedAt }).from(companies).where(and(eq(companies.workspaceId, workspaceId), sql`${companies.deletedAt} >= ${cutoff}`, isNull(companies.mergedIntoId))),
     db.select({ id: people.id, name: people.name, version: people.version, deletedAt: people.deletedAt }).from(people).where(and(eq(people.workspaceId, workspaceId), sql`${people.deletedAt} >= ${cutoff}`, isNull(people.mergedIntoId))),
-    db.select({ id: deals.id, name: deals.name, version: deals.version, deletedAt: deals.deletedAt }).from(deals).where(and(eq(deals.workspaceId, workspaceId), sql`${deals.deletedAt} >= ${cutoff}`, isNull(deals.mergedIntoId))),
+    db.select({ id: deals.id, name: deals.name, version: deals.version, deletedAt: deals.deletedAt }).from(deals).where(and(eq(deals.workspaceId, workspaceId), sql`${deals.deletedAt} >= ${cutoff}`, isNull(deals.mergedIntoId), dealTeamScope(userId))),
   ]);
   return [...c.map(row => ({ ...row, type: 'company' as const })), ...p.map(row => ({ ...row, type: 'person' as const })), ...d.map(row => ({ ...row, type: 'deal' as const }))];
 }
-export async function activeRecordIds(workspaceId: string, role: Role, db: ReturnType<typeof getDb> | Tx = getDb()) {
+export async function activeRecordIds(workspaceId: string, role: Role, userId: string, db: ReturnType<typeof getDb> | Tx = getDb()) {
   const [c, p, d] = await Promise.all([
     db.select({ id: companies.id }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt), visibleToRole(companies, role))),
     db.select({ id: people.id }).from(people).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt), visibleToRole(people, role))),
-    db.select({ id: deals.id }).from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role))),
+    db.select({ id: deals.id }).from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role), dealTeamScope(userId))),
   ]);
   const ids = { company: new Set(c.map(row => row.id)), person: new Set(p.map(row => row.id)), deal: new Set(d.map(row => row.id)) };
   return (type: string, id: number) => type in ids && ids[type as RecordType].has(id);

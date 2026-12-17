@@ -8,7 +8,7 @@ import { companies, crmListEntries, crmListGrants, crmLists, crmListViews, deals
 import { businessFields, evaluateView, normalizeViewConfig } from '../../../shared/list-business-views';
 import { DEFAULT_VIEW, LIST_COLUMNS, LIST_STAGES, type ListViewConfig } from '../../../shared/lists';
 
-import { visibleToRole } from '../../../server/record-visibility';
+import { dealTeamScope, visibleToRole } from '../../../server/record-visibility';
 
 export const dynamic = 'force-dynamic';
 const uuid = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
@@ -41,13 +41,19 @@ async function allowedList(access: Awaited<ReturnType<typeof workspaceAccess>>, 
   if (write && (access.role === 'Viewer' || (!creator && grant?.access !== 'Editor' && list.visibility !== 'shared'))) throw new AccessError('You cannot change this list.', 403);
   return { ...access, list, creator, grant };
 }
-async function recordFor(tx: Transaction, list: typeof crmLists.$inferSelect, value: unknown) {
+async function recordFor(tx: Transaction, list: typeof crmLists.$inferSelect, value: unknown, actorId: string) {
   const id = Number(value);
   if (!Number.isSafeInteger(id) || id < 1) throw new AccessError('Choose a valid record.', 400);
   const table = list.objectType === 'company' ? companies : deals;
-  const [record] = await tx.select().from(table).where(and(eq(table.id, id), eq(table.workspaceId, list.workspaceId))).limit(1);
+  const [record] = await tx.select().from(table).where(and(eq(table.id, id), eq(table.workspaceId, list.workspaceId), list.objectType === 'deal' ? dealTeamScope(actorId, 'write') : undefined)).limit(1);
   if (!record) throw new AccessError('Record not found in this workspace.', 404);
   return record;
+}
+function writableEntry(list: typeof crmLists.$inferSelect, userId: string) {
+  if (list.objectType !== 'deal') return undefined;
+  return sql`exists (select 1 from ${deals}
+    where ${deals.id} = ${crmListEntries.recordId} and ${deals.workspaceId} = ${list.workspaceId}
+      and ${dealTeamScope(userId, 'write')})`;
 }
 export async function GET(request: Request) { try {
   const access = await workspaceAccess(request);
@@ -69,7 +75,7 @@ export async function GET(request: Request) { try {
     if (entries.length > 500) throw new AccessError('This list exceeds its 500-entry limit.', 409);
     const recordRows = list.objectType === 'company'
       ? await tx.select().from(companies).where(and(eq(companies.workspaceId, access.workspaceId), isNull(companies.deletedAt), visibleToRole(companies, access.role)))
-      : await tx.select().from(deals).where(and(eq(deals.workspaceId, access.workspaceId), isNull(deals.deletedAt), visibleToRole(deals, access.role)));
+      : await tx.select().from(deals).where(and(eq(deals.workspaceId, access.workspaceId), isNull(deals.deletedAt), visibleToRole(deals, access.role), dealTeamScope(access.user.id)));
     const records = new Map(recordRows.map(r => [r.id, r]));
     const definitions = list.objectType === 'deal' ? await tx.select().from(customFields).where(and(eq(customFields.workspaceId, access.workspaceId), eq(customFields.objectType, 'deal'))) : [];
     const ids = definitions.map(f => f.id), recordIds = entries.filter(e => records.has(e.recordId)).map(e => e.recordId);
@@ -100,7 +106,7 @@ export async function POST(request: Request) { try {
   if (b.action === 'addEntry') {
     const [entry] = await db.transaction(async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${access.workspaceId}), 73921)`);
-      const record = await recordFor(tx, context.list, b.recordId);
+      const record = await recordFor(tx, context.list, b.recordId, access.user.id);
       const existing = await tx.select({ id: crmListEntries.id }).from(crmListEntries).where(eq(crmListEntries.listId, context.list.id)).limit(500);
       if (existing.length >= 500) throw new AccessError('This list is limited to 500 entries.', 409);
       return tx.insert(crmListEntries).values({ listId: context.list.id, recordId: record.id }).onConflictDoNothing().returning();
@@ -138,18 +144,18 @@ export async function POST(request: Request) { try {
   throw new AccessError('Invalid list action.', 400);
 } catch (e) { return fail(e); } }
 export async function PATCH(request: Request) { try {
-  sameOrigin(request); const b = await bodyOf(request), { list, workspaceId } = await allowedList(await workspaceAccess(request), b.listId, true);
+  sameOrigin(request); const b = await bodyOf(request), { list, workspaceId, user } = await allowedList(await workspaceAccess(request), b.listId, true);
   if (!uuid(b.entryId)) throw new AccessError('Entry not found.', 404);
   if (!LIST_STAGES.includes(b.stage as typeof LIST_STAGES[number])) throw new AccessError('Choose a valid list stage.', 400);
   if (b.note !== null && b.note !== undefined && (typeof b.note !== 'string' || b.note.length > 500)) throw new AccessError('List note must be at most 500 characters.', 400);
-  const [entry] = await getDb().transaction(async tx => { await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${workspaceId}), 73921)`); return tx.update(crmListEntries).set({ stage: b.stage as string, note: typeof b.note === 'string' ? b.note.trim() || null : null }).where(and(eq(crmListEntries.id, b.entryId as string), eq(crmListEntries.listId, list.id))).returning(); });
+  const [entry] = await getDb().transaction(async tx => { await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${workspaceId}), 73921)`); return tx.update(crmListEntries).set({ stage: b.stage as string, note: typeof b.note === 'string' ? b.note.trim() || null : null }).where(and(eq(crmListEntries.id, b.entryId as string), eq(crmListEntries.listId, list.id), writableEntry(list, user.id))).returning(); });
   if (!entry) throw new AccessError('Entry not found.', 404);
   return NextResponse.json({ entry });
 } catch (e) { return fail(e); } }
 export async function DELETE(request: Request) { try {
-  sameOrigin(request); const b = await bodyOf(request), { list, workspaceId } = await allowedList(await workspaceAccess(request), b.listId, true);
+  sameOrigin(request); const b = await bodyOf(request), { list, workspaceId, user } = await allowedList(await workspaceAccess(request), b.listId, true);
   if (!uuid(b.entryId)) throw new AccessError('Entry not found.', 404);
-  const [entry] = await getDb().transaction(async tx => { await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${workspaceId}), 73921)`); return tx.delete(crmListEntries).where(and(eq(crmListEntries.id, b.entryId as string), eq(crmListEntries.listId, list.id))).returning(); });
+  const [entry] = await getDb().transaction(async tx => { await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${workspaceId}), 73921)`); return tx.delete(crmListEntries).where(and(eq(crmListEntries.id, b.entryId as string), eq(crmListEntries.listId, list.id), writableEntry(list, user.id))).returning(); });
   if (!entry) throw new AccessError('Entry not found.', 404);
   return NextResponse.json({ removed: true });
 } catch (e) { return fail(e); } }

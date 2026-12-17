@@ -53,11 +53,145 @@ async function checkStageRoles(settings, transition, asMember, pipeline, admin) 
     await request('/api/custom-fields', 403, 'PATCH', settings);
     await request('/api/crm', 403, 'PATCH', { ...transition, version: moved.version, stage: 'Discovery' });
     const territoryFixture = await verifyIntakeRouting({ admin, adminCookie, memberCookie, address });
+    const teamFixture = await verifyDealTeamScope({ adminCookie, memberCookie, address });
     await request('/api/auth', 200, 'POST', { action: 'logout' });
-    return { moved, territoryFixture };
+    return { moved, territoryFixture, teamFixture };
   } finally {
     cookie = adminCookie;
     await mail('/accounts/' + encodeURIComponent(inbox.id), 204, { token, method: 'DELETE' });
+  }
+}
+
+async function verifyDealTeamScope({ adminCookie, memberCookie, address }) {
+  const home = workspaceId;
+  const secondAddress = `folio-team-b-${run}@${email.split('@')[1]}`;
+  const credentials = { address: secondAddress, password: randomUUID() + 'aA1!' };
+  const inbox = await mail('/accounts', 201, { method: 'POST', body: credentials });
+  const { token: mailAccess } = await mail('/token', 200, { method: 'POST', body: credentials });
+  const json = async (...args) => (await request(...args)).json();
+  const crm = (status = 200, method = 'GET', body) => json('/api/crm', status, method, body);
+  const team = (action, status, body) => json('/api/sales-teams', status, 'POST', { action, ...body });
+  async function invite(email) {
+    cookie = adminCookie;
+    const invitation = await json('/api/invitations', 201, 'POST', { action: 'invite', email, role: 'Member' });
+    const link = new URL(invitation.inviteUrl);
+    assert.equal(link.origin, origin.origin);
+    return link.searchParams.get('invite');
+  }
+  try {
+    cookie = adminCookie;
+    const { workspace } = await json('/api/auth', 201, 'POST', { action: 'createWorkspace', name: 'Fictional sales teams' });
+    workspaceId = workspace.id;
+    const inviteA = await invite(address);
+    const inviteB = await invite(secondAddress);
+    cookie = memberCookie;
+    await request('/api/invitations', 200, 'POST', { action: 'accept', token: inviteA });
+    const { user: memberA } = await json('/api/auth', 200);
+    cookie = undefined;
+    const secondCookie = await verifiedSession(secondAddress, mailAccess);
+    cookie = secondCookie;
+    await request('/api/invitations', 200, 'POST', { action: 'accept', token: inviteB });
+    const { user: memberB } = await json('/api/auth', 200);
+
+    cookie = adminCookie;
+    const a = await team('save', 201, { name: 'Fictional Team A', memberIds: [memberA.id] });
+    const b = await team('save', 201, { name: 'Fictional Team B', memberIds: [memberB.id] });
+    const company = await crm(201, 'POST', { type: 'company', name: 'Fictional sales company' });
+    const person = await crm(201, 'POST', { type: 'person', name: 'Fictional sales contact', companyId: company.id });
+    const newDeal = (name, valueCents) => crm(201, 'POST', {
+      type: 'deal', name, companyId: company.id, personId: person.id, stage: 'Lead', owner: 'Fictional owner', valueCents,
+    });
+    let alpha = await newDeal('Fictional sales Alpha', 100);
+    let beta = await newDeal('Fictional sales Beta', 200);
+    const shared = await newDeal('Fictional sales Shared', 400);
+    const note = await crm(201, 'POST', { type: 'note', targetType: 'deal', targetId: alpha.id, body: 'Fictional linked note' });
+    const task = await crm(201, 'POST', {
+      type: 'task', targetType: 'deal', targetId: alpha.id, title: 'Fictional linked task', assigneeId: memberA.id,
+    });
+    const transferTask = await crm(201, 'POST', {
+      type: 'task', targetType: 'deal', targetId: alpha.id, title: 'Fictional transfer task', assigneeId: memberB.id,
+    });
+    const { list } = await json('/api/lists', 201, 'POST', {
+      action: 'create', name: 'Fictional shared sales list', objectType: 'deal', visibility: 'shared',
+    });
+    for (const deal of [alpha, beta, shared]) {
+      await request('/api/lists', 201, 'POST', { action: 'addEntry', listId: list.id, recordId: deal.id });
+    }
+    const scope = (deal, teamId, status = 200) => team('assign', status, { dealId: deal.id, version: deal.version, teamId });
+    alpha = await scope(alpha, a.id);
+    beta = await scope(beta, b.id);
+
+    const matrix = {};
+    async function checkRole(label, session, expected, linked, openTotal) {
+      cookie = session;
+      const records = await crm();
+      const expectedIds = expected.map(deal => deal.id);
+      for (const [name, result] of [
+        ['CRM search data', records.deals.map(deal => deal.id)],
+        ['saved list', (await json('/api/lists?listId=' + list.id, 200)).entries.map(entry => entry.recordId)],
+        ['report drill-down', (await json('/api/reports?metric=open&currency=USD', 200)).deals.map(deal => deal.id)],
+      ]) assert.deepEqual(result.sort((x, y) => x - y), [...expectedIds].sort((x, y) => x - y), `${label}: ${name}`);
+      const report = await json('/api/reports', 200);
+      assert.equal(report.currencies.find(currency => currency.currency === 'USD').open.valueCents, openTotal, label + ': report total');
+      assert.deepEqual(records.notes.map(row => row.id), linked ? [note.id] : [], label + ': linked notes');
+      assert.deepEqual(records.tasks.map(row => row.id), linked ? [task.id, transferTask.id] : [], label + ': linked tasks');
+      const csv = await (await request('/api/csv?type=deals', 200)).text();
+      for (const deal of [alpha, beta, shared]) assert.equal(csv.includes(deal.name), expectedIds.includes(deal.id), label + ': deal export');
+      for (const deal of [alpha, beta, shared]) {
+        const status = expectedIds.includes(deal.id) ? 200 : 404;
+        await request('/api/deals/history?dealId=' + deal.id, status);
+        await request('/api/records/lifecycle?action=resolve&type=deal&id=' + deal.id, status);
+      }
+      matrix[label] = expected.map(deal => deal.name.replace('Fictional sales ', '')).join('+');
+    }
+
+    await checkRole('admin', adminCookie, [alpha, beta, shared], true, 700);
+    const patch = (deal, status) => crm(status, 'PATCH', { type: 'deal', id: deal.id, version: deal.version, owner: 'Fictional updated owner' });
+    await patch(alpha, 404);
+    cookie = memberCookie;
+    await scope(alpha, b.id, 403);
+    await patch(beta, 404);
+    alpha = await patch(alpha, 200);
+    await checkRole('team A before', memberCookie, [alpha, shared], true, 500);
+    const inboxBefore = await json('/api/productivity', 200);
+    assert.equal(inboxBefore.unreadCount, 1);
+    const notice = inboxBefore.notifications.find(item => item.taskId === task.id);
+    assert.ok(notice, 'Team A sees the linked notification before transfer.');
+    await checkRole('team B before', secondCookie, [beta, shared], false, 600);
+    await patch(alpha, 404);
+    assert.equal((await json('/api/productivity', 200)).unreadCount, 0, 'Team B does not see its notification before transfer.');
+    beta = await patch(beta, 200);
+    cookie = adminCookie;
+    alpha = await scope(alpha, b.id);
+
+    await checkRole('team A after', memberCookie, [shared], false, 400);
+    await patch(alpha, 404);
+    await crm(404, 'PATCH', { type: 'note', id: note.id, version: note.version, body: 'No longer writable' });
+    const after = await json('/api/productivity', 200);
+    assert.equal(after.unreadCount, 0);
+    assert.deepEqual(after.notifications, []);
+    await request('/api/productivity', 404, 'PATCH', { id: notice.id });
+    await checkRole('team B after', secondCookie, [alpha, beta, shared], true, 700);
+    const newInbox = await json('/api/productivity', 200);
+    assert.equal(newInbox.unreadCount, 1);
+    assert.deepEqual(newInbox.notifications.map(item => item.taskId), [transferTask.id]);
+    alpha = await crm(200, 'PATCH', { type: 'deal', id: alpha.id, version: alpha.version, owner: 'Fictional Team B owner' });
+    await crm(200, 'PATCH', { type: 'task', id: task.id, version: task.version, title: 'Fictional Team B task' });
+    cookie = adminCookie;
+    await request('/api/auth', 200, 'POST', { action: 'setMember', email: secondAddress, role: 'Viewer' });
+    await checkRole('viewer', secondCookie, [shared], false, 400);
+    assert.equal((await json('/api/productivity', 200)).unreadCount, 0);
+    await patch(shared, 403);
+    cookie = adminCookie;
+    workspaceId = home;
+    await request('/api/records/lifecycle?action=resolve&type=deal&id=' + alpha.id, 404);
+    await scope(alpha, b.id, 404);
+    assert.equal((await crm()).deals.some(deal => deal.id === alpha.id), false);
+    return { workspaceId: workspace.id, name: alpha.name, dealId: alpha.id, matrix };
+  } finally {
+    cookie = memberCookie;
+    workspaceId = home;
+    await mail('/accounts/' + encodeURIComponent(inbox.id), 204, { token: mailAccess, method: 'DELETE' });
   }
 }
 
@@ -426,7 +560,7 @@ try {
   const readDeal = async () => (await crm(200)).deals.find(deal => deal.id === gated.id);
   const readTasks = async () => (await crm(200)).tasks.filter(task => task.targetType === 'deal' && task.targetId === gated.id);
   const correction = { ...transition, customValues: { [qualification.id]: false } };
-  const { moved, territoryFixture } = await checkStageRoles(settings, transition, async () => {
+  const { moved, territoryFixture, teamFixture } = await checkStageRoles(settings, transition, async () => {
     const invalid = await crm(422, 'PATCH', transition);
     assert.deepEqual(invalid.missingStageFields, ['Qualification confirmed'], 'Report the missing field and accept a zero expected value');
     assert.deepEqual(await readDeal(), gated, 'Rejected Member transition preserves the persisted deal');
@@ -561,9 +695,10 @@ try {
     const makeStale = ({ id, version }) => crm(200, 'PATCH', { type: 'deal', id, version, owner: 'Changed during browser preview' });
     await checkHostedIntake({
       origin: origin.origin, cookie, workspaceId, company, person, user: profile.user.id, readCrm: () => crm(200), browserDeal,
-      stageBatch: { name: batchName, deals: batchDeals, unrelated, makeStale }, namedPipelines, territoryFixture,
+      stageBatch: { name: batchName, deals: batchDeals, unrelated, makeStale }, namedPipelines, territoryFixture, teamFixture,
     });
   }
+  reference += '; deal scope role matrix ' + JSON.stringify(teamFixture.matrix) + ', linked activity, notification revocation, list, export, totals, direct access, and transfer';
   reference += '; distinct named pipelines, scoped move and follow-ups, history rename snapshots and retirement guard; stage requirements reject atomically and persist zero/false with one follow-up across retries; lead intake replay and both handoff outcomes; territory intake rotation across two rosters, one persisted owner and task, routing reason, replay, concurrent assignment, inactive exclusion, manual fallback and Viewer denial';
 } finally {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
