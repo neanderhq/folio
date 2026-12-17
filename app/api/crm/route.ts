@@ -9,6 +9,7 @@ import { eventStageLabel, findPipeline, selectPipelineStage, workspacePipelines 
 import { AccessError, sameOrigin, workspaceAccess } from '../../../server/auth';
 import { CustomFieldError, customLock, saveCustomValues } from '../../../server/custom-fields';
 import { followupLock as identityLock, planFollowups, runFollowups, writableAssignee } from '../../../server/followups';
+import { routeIntake, territoryName } from '../../../server/intake-territories';
 import { noteAuditOrigin, ordinaryNote } from '../../../server/note-csv';
 import { activeTask, visibleToRole } from '../../../server/record-visibility';
 import { checkCrmWriteBudget, CrmWriteBudgetError } from '../../../server/crm-write-budget';
@@ -131,6 +132,7 @@ const intakeAssignee = (tx: Transaction, workspaceId: string, assigneeId: string
 async function intakeResult(db: Pick<Transaction, 'select'>, workspaceId: string, dealId: number) {
   const [row] = await db.select({ dealId: deals.id, companyId: deals.companyId, personId: deals.personId,
     taskId: leadIntakes.taskId, assigneeId: tasks.assigneeId, cancelledAt: tasks.cancelledAt, archivedAt: tasks.archivedAt,
+    assignedOwnerId: leadIntakes.assignedOwnerId, routingReason: leadIntakes.routingReason,
     outcome: leadIntakes.outcome, reason: leadIntakes.reason, resolvedAt: leadIntakes.resolvedAt, resolvedBy: leadIntakes.resolvedBy,
   }).from(leadIntakes)
     .innerJoin(deals, and(eq(deals.id, leadIntakes.dealId), eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt)))
@@ -142,13 +144,18 @@ async function intakeResult(db: Pick<Transaction, 'select'>, workspaceId: string
 
 async function createIntake(workspaceId: string, actorId: string, b: Record<string, unknown>) {
   if (b.preparedBy !== actorId) throw new InputError('Sign in with the account that prepared this intake.', 403);
-  const requestId = assigneeOf(b.requestId, 'Send a valid intake request ID.'), assigneeId = assigneeOf(b.assigneeId);
+  const requestId = assigneeOf(b.requestId, 'Send a valid intake request ID.');
+  const manualOwnerId = assigneeOf(b.assigneeId), territory = territoryName(b.territory);
   const dueDate = dueDateOf(b.dueDate);
-  if (!requestId || !assigneeId || !dueDate || dueDate.startsWith('0000-')) throw new InputError('Send a request ID, a follow-up owner, and a valid due date.');
+  if (!requestId || !dueDate || dueDate.startsWith('0000-')) throw new InputError('Send a request ID and a valid due date.');
+  if (!territory && !manualOwnerId) throw new InputError('Choose a follow-up owner or territory.');
   const name = required(b.name, 'Deal name', 120);
   const company = b.companyId ? { id: id(b.companyId) } : { name: required(b.companyName, 'Company name', 120), domain: domainOf(b.domain) };
   const person = b.personId ? { id: id(b.personId) } : { name: required(b.personName, 'Person name', 120), email: emailOf(b.email) };
-  const fingerprint = createHash('sha256').update(JSON.stringify([assigneeId, dueDate, name, company, person, b.companyFields, b.personFields, b.dealFields])).digest('hex');
+  // Keep the original fingerprint for saved manual requests and retries.
+  const fingerprintFields = [manualOwnerId, dueDate, name, company, person, b.companyFields, b.personFields, b.dealFields];
+  if (territory) fingerprintFields.push(territory.toLowerCase());
+  const fingerprint = createHash('sha256').update(JSON.stringify(fingerprintFields)).digest('hex');
   return getDb().transaction(async tx => {
     await tx.execute(identityLock(workspaceId));
     await intakeRole(tx, workspaceId, actorId);
@@ -157,6 +164,8 @@ async function createIntake(workspaceId: string, actorId: string, b: Record<stri
       if (prior.fingerprint !== fingerprint) throw new InputError('This submission ID already belongs to a different intake.', 409);
       return { result: await intakeResult(tx, workspaceId, prior.dealId), replayed: true };
     }
+    const { ownerId: assigneeId, reason: routingReason } = await routeIntake(tx, workspaceId, territory, manualOwnerId);
+    if (!assigneeId) throw new InputError('No eligible territory owner. Choose a manual follow-up owner and retry.', 409);
     await intakeAssignee(tx, workspaceId, assigneeId);
     await capacity(tx, 'deal', workspaceId);
     await capacity(tx, 'task', workspaceId);
@@ -194,7 +203,8 @@ async function createIntake(workspaceId: string, actorId: string, b: Record<stri
     await saveCustomValues(tx, workspaceId, 'deal', deal.id, b.dealFields, true);
     await tx.insert(dealStageEvents).values({ workspaceId, dealId: deal.id, toStage: deal.stage });
     const [task] = await tx.insert(tasks).values({ workspaceId, targetType: 'deal', targetId: deal.id, title: 'Lead intake follow-up', assigneeId, dueDate }).returning();
-    await tx.insert(leadIntakes).values({ workspaceId, submittedBy: actorId, requestId, fingerprint, dealId: deal.id, taskId: task.id });
+    await tx.insert(leadIntakes).values({ workspaceId, submittedBy: actorId, requestId, fingerprint,
+      dealId: deal.id, taskId: task.id, assignedOwnerId: assigneeId, routingReason });
     if (assigneeId !== actorId) await tx.insert(notifications).values({ workspaceId, recipientId: assigneeId, actorId, taskId: task.id, kind: 'task_assigned', taskVersion: task.version });
     return { result: await intakeResult(tx, workspaceId, deal.id), replayed: false };
   });

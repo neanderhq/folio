@@ -12,6 +12,7 @@ import FollowupsSection from './followups-section';
 import ReportsSection from './reports-section';
 import DealHistory from './deal-history';
 import { LeadIntake, IntakeHandoff, retainIntakeDrafts } from './lead-intake';
+import { IntakeTerritorySettings } from './intake-territory-settings';
 import ListsSection from './lists-section';
 import CsvSection from './csv-section';
 import RecordEditor, { RecordEditorFields, RecordHistory, type StageMove } from './record-editor';
@@ -278,6 +279,7 @@ export default function Home(){
  <label className="field">Workspace<select value={workspaceId} onChange={e=>{setWorkspaceId(e.target.value);setTarget(null);setNotice('');setError('');setCreateType(null);setCsvOpen(false);const url=new URL(window.location.href);url.searchParams.set('workspace',e.target.value);url.searchParams.delete('list');url.searchParams.delete('recordType');url.searchParams.delete('recordId');window.history.replaceState(null,'',url)}}>{account.workspaces.map(w=><option key={w.id} value={w.id}>{w.name} · {w.role}</option>)}</select></label>
  <form className="settings-form" onSubmit={async e=>{e.preventDefault();if(await authAction('createWorkspace',{name:workspaceName,examples:workspaceExamples})){setNotice('Workspace created.');setTarget(null)}}}><h3>New workspace</h3><label className="field">Workspace name<AppInput required maxLength={120} value={workspaceName} onChange={e=>setWorkspaceName(e.target.value)}/></label><label className="entry-check"><input type="checkbox" checked={workspaceExamples} onChange={e=>setWorkspaceExamples(e.target.checked)}/> Include fictional examples in new workspace</label><AppButton className="primary">Create workspace</AppButton></form>
  {activeWorkspace?.role==='Admin'&&<form className="settings-form" onSubmit={async e=>{e.preventDefault();if(await authAction('setMember',{email:memberEmail,role:memberRole})){setNotice('Membership saved.');await load()}}}><h3>Change a member’s role</h3><p className="muted">This changes access for an existing workspace member. Keep at least one admin.</p><label className="field">Email<AppInput type="email" value={memberEmail} onChange={e=>setMemberEmail(e.target.value)} required/></label><label className="field">Role<select value={memberRole} onChange={e=>setMemberRole(e.target.value)}><option>Admin</option><option>Member</option><option>Viewer</option></select></label><AppButton className="primary">Save membership</AppButton></form>}
+ {settingsOpen&&workspaceReady&&activeWorkspace?.role==='Admin'&&<IntakeTerritorySettings key={`${account.user.id}-${workspaceId}`} workspaceId={workspaceId} members={members}/>}
  {workspaceReady&&activeWorkspace?.role==='Admin'&&<InvitationsSection key={workspaceId} workspaceId={workspaceId} onChanged={load}/>}
  {workspaceReady&&<div className="member-list">{members.map(member=><div className="detailrow" key={member.id}><span>{member.email}</span><span>{member.role}</span></div>)}</div>}
  <AttioButton onClick={async()=>{if(await authAction('logout',{}))setSettingsOpen(false)}}>Sign out</AttioButton>

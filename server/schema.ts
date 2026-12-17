@@ -101,6 +101,15 @@ export const tasks = pgTable('tasks', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('tasks_target_idx').on(t.targetType, t.targetId), index('tasks_due_idx').on(t.done, t.dueDate), index('tasks_assignee_idx').on(t.workspaceId, t.assigneeId, t.done)]);
 
+export const intakeTerritories = pgTable('crm_intake_territories', {
+  workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  key: text('territory_key').notNull(),
+  name: varchar('name', { length: 80 }).notNull(),
+  memberIds: uuid('member_ids').array().notNull(),
+  nextIndex: integer('next_index').notNull().default(0),
+  version: uuid('version').notNull().defaultRandom(),
+}, t => [primaryKey({ columns: [t.workspaceId, t.key] })]);
+
 export const leadIntakes = pgTable('crm_lead_intakes', {
   workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id),
   submittedBy: uuid('submitted_by').notNull().references(() => users.id),
@@ -108,6 +117,8 @@ export const leadIntakes = pgTable('crm_lead_intakes', {
   fingerprint: varchar('fingerprint', { length: 64 }).notNull(),
   dealId: integer('deal_id').notNull().unique().references(() => deals.id, { onDelete: 'cascade' }),
   taskId: integer('task_id').unique().references(() => tasks.id, { onDelete: 'set null' }),
+  assignedOwnerId: uuid('assigned_owner_id').references(() => users.id, { onDelete: 'set null' }),
+  routingReason: varchar('routing_reason', { length: 160 }),
   outcome: varchar('outcome', { length: 12 }).$type<'Booked' | 'Taken over'>(),
   reason: varchar('reason', { length: 500 }),
   resolvedBy: uuid('resolved_by').references(() => users.id),
