@@ -3,7 +3,8 @@ import { Client } from 'pg';
 import { GET as crmGet, POST as crmPost, PATCH as crmPatch, DELETE as crmDelete } from '../app/api/crm/route';
 import { POST as salesTeamsPost } from '../app/api/sales-teams/route';
 import { GET as followupsGet, POST as followupsPost } from '../app/api/followups/route';
-import { GET as lifecycleGet, POST as lifecyclePost } from '../app/api/records/lifecycle/route';
+import { GET as listsGet, POST as listsPost, PATCH as listsPatch, DELETE as listsDelete } from '../app/api/lists/route';
+import { GET as lifecycleGet, POST as lifecyclePost, DELETE as lifecycleDelete } from '../app/api/records/lifecycle/route';
 import { GET as historyGet } from '../app/api/deals/history/route';
 import { GET as rosterGet, POST as rosterPost } from '../app/api/intake-territories/route';
 import { GET as authGet, POST as authPost } from './support/auth-fixture';
@@ -157,55 +158,107 @@ try {
     type: 'task', targetType: 'deal', targetId: deal.data.id, title: 'Ordinary overdue task', dueDate: intake.dueDate,
   }, owner.cookie, owner.workspaceId);
   assert.equal(ordinaryTask.response.status, 201);
-  // Historical follow-ups and old links must follow the surviving deal across teams.
-  const deskEmail = 'desk-' + suffix + '@example.test';
-  const desk = await register(deskEmail, 'Desk workspace');
-  const workspace = owner.workspaceId;
-  assert.equal((await call(authPost, 'POST', { action: 'setMember', email: deskEmail, role: 'Member' }, owner.cookie, workspace)).response.status, 200);
-  const deskTeam = await saveTeam('Fictional second team', [users[2]]);
-  assert.equal(deskTeam.response.status, 201);
-  const rule = await call(followupsPost, 'POST', {
-    name: 'Fictional transfer', stage: 'Proposal', title: 'Contact after transfer', assigneeId: users[0],
-    offsetDays: 2, timeZone: 'UTC', enabled: true,
-  }, owner.cookie, workspace);
-  assert.equal(rule.response.status, 200);
-  const create = async (name: string) => {
-    const result = await call(crmPost, 'POST', { type: 'deal', name, companyId: company.data.id, personId: memberWrite.data.id,
-      stage: 'Lead', owner: 'Test', valueCents: 2500 }, owner.cookie, workspace);
-    assert.equal(result.response.status, 201);
-    return result.data;
-  };
-  const source = await create('Fictional alias'), target = await create('Fictional survivor');
-  assert.equal((await call(crmPatch, 'PATCH', { type: 'deal', id: source.id, version: source.version,
-    stage: 'Proposal' }, owner.cookie, workspace)).response.status, 200);
-  const merge = (params: object) => call(lifecyclePost, 'POST', {
-    type: 'deal', sourceId: source.id, targetId: target.id, ...params,
-  }, owner.cookie, workspace);
-  const preview = await merge({ action: 'previewMerge' });
-  assert.equal(preview.response.status, 200);
-  const merged = await merge({ action: 'merge', snapshot: preview.data.snapshot,
-    resolutions: Object.fromEntries(preview.data.conflicts.map(({ key }: { key: string }) => [key, 'target'])) });
-  assert.equal(merged.response.status, 200);
-  const move = async (teamId: string, version: number) => {
-    const result = await call(salesTeamsPost, 'POST', { action: 'assign', dealId: target.id, teamId, version }, owner.cookie, workspace);
-    assert.equal(result.response.status, 200);
-    return result.data.version;
-  };
-  const checkAlias = async (cookie: string, allowed: boolean) => {
-    const link = await call(lifecycleGet, 'GET', undefined, cookie, workspace, '?action=resolve&type=deal&id=' + source.id);
-    assert.equal(link.response.status, allowed ? 200 : 404);
-    if (allowed) assert.equal(link.data.id, target.id);
-    const history = await call(followupsGet, 'GET', undefined, cookie, workspace);
-    assert.equal(history.response.status, 200);
-    assert.equal(history.data.history.some((item: any) => item.snapshot.name === 'Fictional transfer'), allowed);
-  };
-  const version = await move(memberTeam.data.id, merged.data.version);
-  await checkAlias(viewer.cookie, true);
-  await checkAlias(desk.cookie, false);
-  await move(deskTeam.data.id, version);
-  await checkAlias(viewer.cookie, false);
-  await checkAlias(desk.cookie, true);
-  await checkAlias(owner.cookie, true);
+  async function verifyTeamTransfer() {
+    // Historical follow-ups and old links must follow the surviving deal across teams.
+    const deskEmail = 'desk-' + suffix + '@example.test';
+    const desk = await register(deskEmail, 'Desk workspace');
+    const created = await call(authPost, 'POST', { action: 'createWorkspace', name: 'Transfer workspace' }, owner.cookie);
+    assert.equal(created.response.status, 201);
+    const workspace = created.data.workspace.id;
+    workspaces.push(workspace);
+    assert.equal((await call(authPost, 'POST', { action: 'setMember', email: emails[1], role: 'Member' }, owner.cookie, workspace)).response.status, 200);
+    const company = await call(crmPost, 'POST', { type: 'company', name: 'Transfer company' }, owner.cookie, workspace);
+    const contact = await call(crmPost, 'POST', { type: 'person', name: 'Contact', companyId: company.data.id }, owner.cookie, workspace);
+    const team = (name: string, id: string) =>
+      call(salesTeamsPost, 'POST', { action: 'save', name, memberIds: [id] }, owner.cookie, workspace);
+    const memberTeam = await team('Field team', users[1]);
+    assert.equal((await call(authPost, 'POST', { action: 'setMember', email: deskEmail, role: 'Member' }, owner.cookie, workspace)).response.status, 200);
+    const deskTeam = await team('Fictional second team', users[2]);
+    assert.equal(deskTeam.response.status, 201);
+    const rule = await call(followupsPost, 'POST', {
+      name: 'Fictional transfer', stage: 'Proposal', title: 'Contact after transfer', assigneeId: users[0],
+      offsetDays: 2, timeZone: 'UTC', enabled: true,
+    }, owner.cookie, workspace);
+    assert.equal(rule.response.status, 200);
+    const create = async (name: string) => {
+      const result = await call(crmPost, 'POST', { type: 'deal', name, companyId: company.data.id, personId: contact.data.id,
+        stage: 'Lead', owner: 'Test', valueCents: 2500 }, owner.cookie, workspace);
+      assert.equal(result.response.status, 201);
+      return result.data;
+    };
+    const source = await create('Fictional alias'), target = await create('Fictional survivor');
+    assert.equal((await call(crmPatch, 'PATCH', { type: 'deal', id: source.id, version: source.version,
+      stage: 'Proposal' }, owner.cookie, workspace)).response.status, 200);
+    const merge = (params: object) => call(lifecyclePost, 'POST', {
+      type: 'deal', sourceId: source.id, targetId: target.id, ...params,
+    }, owner.cookie, workspace);
+    const preview = await merge({ action: 'previewMerge' });
+    assert.equal(preview.response.status, 200);
+    const merged = await merge({ action: 'merge', snapshot: preview.data.snapshot,
+      resolutions: Object.fromEntries(preview.data.conflicts.map(({ key }: { key: string }) => [key, 'target'])) });
+    assert.equal(merged.response.status, 200);
+    const move = async (teamId: string, version: number) => {
+      const result = await call(salesTeamsPost, 'POST', { action: 'assign', dealId: target.id, teamId, version }, owner.cookie, workspace);
+      assert.equal(result.response.status, 200);
+      return result.data.version;
+    };
+    const checkAlias = async (cookie: string, allowed: boolean) => {
+      const link = await call(lifecycleGet, 'GET', undefined, cookie, workspace, '?action=resolve&type=deal&id=' + source.id);
+      assert.equal(link.response.status, allowed ? 200 : 404);
+      if (allowed) assert.equal(link.data.id, target.id);
+      const history = await call(followupsGet, 'GET', undefined, cookie, workspace);
+      assert.equal(history.response.status, 200);
+      assert.equal(history.data.history.some((item: any) => item.snapshot.name === 'Fictional transfer'), allowed);
+    };
+    const version = await move(memberTeam.data.id, merged.data.version);
+    await checkAlias(viewer.cookie, true);
+    await checkAlias(desk.cookie, false);
+    const list = await call(listsPost, 'POST', { action: 'create', name: 'Shared sales', objectType: 'deal', visibility: 'shared' }, owner.cookie, workspace);
+    const listId = list.data.list.id;
+    const add = await call(listsPost, 'POST', { action: 'addEntry', listId, recordId: target.id }, viewer.cookie, workspace);
+    assert.equal(add.response.status, 201);
+    const entry = { listId, entryId: add.data.entry.id, stage: 'Done', note: 'Moved to desk' };
+    const editEntry = (cookie: string) => call(listsPatch, 'PATCH', entry, cookie, workspace);
+    assert.equal((await editEntry(viewer.cookie)).response.status, 200);
+    const assignedVersion = await move(deskTeam.data.id, version);
+    await checkAlias(viewer.cookie, false);
+    await checkAlias(desk.cookie, true);
+    await checkAlias(owner.cookie, true);
+    for (const cookie of [viewer.cookie, owner.cookie]) {
+      assert.equal((await editEntry(cookie)).response.status, 404);
+      assert.equal((await call(listsDelete, 'DELETE', entry, cookie, workspace)).response.status, 404);
+    }
+    assert.equal((await editEntry(desk.cookie)).response.status, 200);
+    const listView = await call(listsGet, 'GET', undefined, owner.cookie, workspace, '?listId=' + listId);
+    assert.equal(listView.data.entries[0].recordId, target.id);
+    const linkedTask = await call(crmPost, 'POST', {
+      type: 'task', targetType: 'deal', targetId: target.id, title: 'Desk follow-up',
+    }, desk.cookie, workspace);
+    const manager = await call(crmGet, 'GET', undefined, owner.cookie, workspace);
+    assert.ok(manager.data.tasks.some((t: { id: number }) => t.id === linkedTask.data.id));
+    const editTask = (t: typeof linkedTask.data) =>
+      call(crmPatch, 'PATCH', { type: 'task', id: t.id, version: t.version, title: 'Updated task' }, owner.cookie, workspace);
+    assert.equal((await editTask(linkedTask.data)).response.status, 404);
+    const shared = await create('Fictional shared');
+    const sharedTask = await call(crmPost, 'POST', {
+      type: 'task', targetType: 'deal', targetId: shared.id, title: 'Shared follow-up',
+    }, owner.cookie, workspace);
+    assert.equal((await editTask(sharedTask.data)).response.status, 200);
+    assert.equal((await call(crmDelete, 'DELETE', { type: 'task', id: sharedTask.data.id, version: 2 }, owner.cookie, workspace)).response.status, 200);
+    const archivedTarget = { type: 'deal', id: target.id, version: assignedVersion };
+    assert.equal((await call(lifecycleDelete, 'DELETE', archivedTarget, desk.cookie, workspace)).response.status, 200);
+    const archivedDeal = async (cookie: string) => {
+      const trash = await call(lifecycleGet, 'GET', undefined, cookie, workspace, '?action=trash');
+      return trash.data.records.find((row: { id: number; type: string }) => row.type === 'deal' && row.id === target.id);
+    };
+    assert.equal((await archivedDeal(owner.cookie)).canRestore, false);
+    assert.equal((await archivedDeal(desk.cookie)).canRestore, true);
+    const restore = { ...archivedTarget, action: 'restore', version: assignedVersion + 1 };
+    assert.equal((await call(lifecyclePost, 'POST', restore, owner.cookie, workspace)).response.status, 404);
+    assert.equal((await call(lifecyclePost, 'POST', restore, desk.cookie, workspace)).response.status, 200);
+    console.log('Team transfer passed for merged history, list entries, tasks and Trash.');
+  }
+  await verifyTeamTransfer();
   assert.equal((await call(authPost, 'POST', { action: 'setMember', email: emails[1], role: 'Viewer' }, owner.cookie, owner.workspaceId)).response.status, 200);
   const viewerRead = (handler: (request: Request) => Promise<Response>, query = '') =>
     call(handler, 'GET', undefined, viewer.cookie, owner.workspaceId, query);
@@ -363,6 +416,7 @@ try {
   console.log('Anonymous denial, sign-in, workspace isolation, Admin/Member/Viewer roles, and link isolation passed.');
 } finally {
   if (workspaces.length) {
+    await client.query('DELETE FROM crm_lists WHERE workspace_id = ANY($1::uuid[])', [workspaces]);
     await client.query('DELETE FROM crm_record_lifecycle_events WHERE workspace_id = ANY($1::uuid[])', [workspaces]);
     await client.query('DELETE FROM crm_followup_executions WHERE workspace_id = ANY($1::uuid[])', [workspaces]);
     await client.query('DELETE FROM crm_followup_rules WHERE workspace_id = ANY($1::uuid[])', [workspaces]);

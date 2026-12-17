@@ -330,9 +330,9 @@ export async function trashRecords(workspaceId: string, userId: string) {
   const [c, p, d] = await Promise.all([
     db.select({ id: companies.id, name: companies.name, version: companies.version, deletedAt: companies.deletedAt }).from(companies).where(and(eq(companies.workspaceId, workspaceId), sql`${companies.deletedAt} >= ${cutoff}`, isNull(companies.mergedIntoId))),
     db.select({ id: people.id, name: people.name, version: people.version, deletedAt: people.deletedAt }).from(people).where(and(eq(people.workspaceId, workspaceId), sql`${people.deletedAt} >= ${cutoff}`, isNull(people.mergedIntoId))),
-    db.select({ id: deals.id, name: deals.name, version: deals.version, deletedAt: deals.deletedAt }).from(deals).where(and(eq(deals.workspaceId, workspaceId), sql`${deals.deletedAt} >= ${cutoff}`, isNull(deals.mergedIntoId), dealTeamScope(userId))),
+    db.select({ id: deals.id, name: deals.name, version: deals.version, deletedAt: deals.deletedAt, canRestore: dealTeamScope(userId, 'write') }).from(deals).where(and(eq(deals.workspaceId, workspaceId), sql`${deals.deletedAt} >= ${cutoff}`, isNull(deals.mergedIntoId), dealTeamScope(userId))),
   ]);
-  return [...c.map(row => ({ ...row, type: 'company' as const })), ...p.map(row => ({ ...row, type: 'person' as const })), ...d.map(row => ({ ...row, type: 'deal' as const }))];
+  return [...c.map(row => ({ ...row, canRestore: true, type: 'company' as const })), ...p.map(row => ({ ...row, canRestore: true, type: 'person' as const })), ...d.map(row => ({ ...row, type: 'deal' as const }))];
 }
 export async function activeRecordIds(workspaceId: string, role: Role, userId: string, db: ReturnType<typeof getDb> | Tx = getDb()) {
   const [c, p, d] = await Promise.all([
