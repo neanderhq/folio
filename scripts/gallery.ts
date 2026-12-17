@@ -117,7 +117,7 @@ async function main() {
   assert(!entries.some(name => /^\.env(?:$|\.(?:local|production(?:\.local)?))$/.test(name)),
     'Run the gallery from a clean checkout without local or production dotenv files.');
 
-  const childEnvironment: NodeJS.ProcessEnv = { TZ: galleryTimezone, NEXT_TELEMETRY_DISABLED: '1' };
+  const childEnvironment: NodeJS.ProcessEnv = { NODE_ENV: 'production', TZ: galleryTimezone, NEXT_TELEMETRY_DISABLED: '1' };
   for (const key of ['PATH', 'HOME', 'USERPROFILE', 'TMPDIR', 'TEMP', 'TMP', 'CI', 'PLAYWRIGHT_BROWSERS_PATH']) {
     if (process.env[key] !== undefined) childEnvironment[key] = process.env[key];
   }
