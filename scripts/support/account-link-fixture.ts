@@ -1,21 +1,15 @@
-/** Isolated native account-code + workload metadata protocol fixture.
+/** Isolated account-code protocol fixture.
  * Real code issuance/redemption stays in the official Firebase Auth emulator.
  * Application code cannot call sendOobCode directly through this proxy. */
 import {createServer,request as forwardRequest} from 'node:http';
 export async function startAccountLinkFixture(upstreamPort:number,project:string,tenant:string,host='0.0.0.0'){
  if(!project.startsWith('demo-'))throw Error('Account-code fixture requires a demo identity project');
- const endpoint='/cloud/auth/account-link',expires=Math.floor(Date.now()/1000)+3600;
- const state={mode:'ready',metadataDenied:false,requests:0,issued:0,metadataRequests:0};
- const token=(audience:string)=>'fixture.'+Buffer.from(JSON.stringify({aud:audience,exp:expires})).toString('base64url')+'.signature';
+ const endpoint='/cloud/auth/account-link';
+ const state={mode:'ready',requests:0,issued:0};
  const server=createServer(async(req,res)=>{
   const url=new URL(req.url||'/','http://'+req.headers.host),json=(status:number,value:object)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(value))};
-  if(url.pathname==='/computeMetadata/v1/instance/service-accounts/default/identity'){
-   state.metadataRequests++;const audience=url.searchParams.get('audience');
-   if(state.metadataDenied||req.headers['metadata-flavor']!=='Google'||audience!==url.origin+endpoint){res.writeHead(403,{'metadata-flavor':'Google'});res.end();return}
-   res.writeHead(200,{'metadata-flavor':'Google'});res.end(token(audience));return;
-  }
   if(url.pathname==='/__folio_account_link_control'){
-   if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const change=JSON.parse(raw);if(change.mode)state.mode=change.mode;if(change.metadataDenied!==undefined)state.metadataDenied=change.metadataDenied}
+   if(req.method==='POST'){let raw='';for await(const chunk of req)raw+=chunk;const change=JSON.parse(raw);if(change.mode)state.mode=change.mode}
    json(200,state);return;
   }
   if(url.pathname.endsWith(':sendOobCode')){json(403,{error:{message:'PERMISSION_DENIED'}});return}
@@ -24,7 +18,7 @@ export async function startAccountLinkFixture(upstreamPort:number,project:string
    upstream.on('error',()=>{res.writeHead(502);res.end()});req.pipe(upstream);return;
   }
   state.requests++;
-  if(req.method!=='POST'||req.headers.authorization!=='Bearer '+token(url.origin+endpoint)){json(401,{status:'denied'});return}
+  if(req.method!=='POST'||req.headers.authorization!==undefined){json(401,{status:'denied'});return}
   if(state.mode==='denied'){json(403,{status:'denied'});return}
   if(state.mode==='uncertain'){req.socket.destroy();return}
   if(state.mode==='malformed'){json(200,{status:'issued',code:null});return}
