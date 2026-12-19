@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {mkdtemp, writeFile, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import { accountActionCode } from "../server/account-links.ts";
+
+test("shared account links are scoped to the mounted credential and never use a workload ID token", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "account-link-test-"));
+  const keyFile = join(dir, "starting-key");
+  const helper = join(dir, "preview.cjs");
+  const key = "a".repeat(43);
+  const endpoint = "https://runtime.example.test/cloud/auth/account-link";
+  await writeFile(keyFile, key, {mode: 0o600});
+  await writeFile(helper, "exports.requestPreviewAccountLink = async (purpose, email) => purpose === 'verify' ? 'preview-code' : null;");
+  const prior = process.env;
+  process.env = {...prior, NEANDER_AUTH_ACCOUNT_LINK_URL: endpoint, NEANDER_AUTH_CREDENTIAL_MODE: "app-pass",
+    NEANDER_PUBLISHED_RUNTIME_URL: "https://runtime.example.test", NEANDER_STARTING_KEY_FILE: keyFile};
+  delete process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
+  t.after(async () => { process.env = prior; await rm(dir, {recursive: true, force: true}); });
+  let status = 200;
+  let body = {status: "issued", code: "shared-code"};
+  const calls = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(String(url), endpoint);
+    assert.equal(new Headers(options.headers).get("authorization"), "Bearer " + key);
+    assert.equal(options.redirect, "error");
+    assert.deepEqual(JSON.parse(options.body), {purpose: "reset", email: "owner@example.test"});
+    return Response.json(body, {status});
+  });
+  const reset = () => accountActionCode("reset", "owner@example.test");
+  assert.equal(await reset(), "shared-code");
+  status = 403;
+  await assert.rejects(reset);
+  status = 200; body = {status: "no_action"};
+  assert.equal(await reset(), null);
+  body = {status: "issued", code: null};
+  await assert.rejects(reset);
+  body = {status: "issued", code: "recovered"};
+  assert.equal(await reset(), "recovered");
+  process.env.NEANDER_AUTH_CREDENTIAL_MODE = "google-id-token";
+  await assert.rejects(reset);
+  process.env.NEANDER_AUTH_CREDENTIAL_MODE = "app-pass";
+  process.env.NEANDER_AUTH_ACCOUNT_LINK_URL = "https://wrong.example.test/cloud/auth/account-link";
+  await assert.rejects(reset);
+  process.env.NEANDER_AUTH_ACCOUNT_LINK_URL = endpoint;
+  await writeFile(keyFile, "invalid");
+  await assert.rejects(reset);
+  assert.equal(calls.mock.callCount(), 5);
+  delete process.env.NEANDER_AUTH_ACCOUNT_LINK_URL;
+  delete process.env.NEANDER_AUTH_CREDENTIAL_MODE;
+  process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER = helper;
+  assert.equal(await accountActionCode("verify", "owner@example.test"), "preview-code");
+  assert.equal(await reset(), null);
+  assert.equal(calls.mock.callCount(), 5);
+});
