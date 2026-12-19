@@ -33,8 +33,8 @@ async function main(){
   const list=(await db.query("insert into crm_lists(workspace_id,creator_id,name,object_type,visibility)values($1,$2,'Historical pipeline','deal','shared')returning id",[workspace,user])).rows[0].id;await db.query("insert into crm_list_entries(list_id,record_id)values($1,$2)",[list,deal]);await db.query("insert into crm_list_views(list_id,name,kind,config)values($1,'Historical view','table',$2)",[list,JSON.stringify({filter:'all',sort:'name',columns:['name']})]);
   const connection=(await db.query("insert into crm_mail_connections(workspace_id,user_id,mailbox,tokens)values($1,$2,'private@example.test','fictional encrypted-token fixture')returning id",[workspace,user])).rows[0].id;await db.query("insert into crm_mail_messages(connection_id,provider_id,payload,seen_generation)values($1,'historical-message','fictional encrypted-body fixture',$2)",[connection,randomUUID()]);
   const tables=['companies','people','deals','notes','tasks','crm_custom_fields','crm_custom_values','crm_lists','crm_list_entries','crm_list_views','crm_memberships','crm_mail_connections','crm_mail_messages'];const snapshot=async()=>{const result:Record<string,unknown>={};for(const t of tables){
-    const addedTaskColumns=t==='tasks' ? " - 'archived_at' - 'archived_by'" : '';
-    result[t]=(await db.query(`select to_jsonb(t) - 'cancelled_at' - 'intake_restricted' - 'pipeline_id'${addedTaskColumns} as value from ${t} t order by value`)).rows.map(r=>r.value);
+    const addedColumns=t==='tasks' ? " - 'archived_at' - 'archived_by'" : t==='deals' ? " - 'team_id'" : '';
+    result[t]=(await db.query(`select to_jsonb(t) - 'cancelled_at' - 'intake_restricted' - 'pipeline_id'${addedColumns} as value from ${t} t order by value`)).rows.map(r=>r.value);
   }return result};const before=await snapshot();
   await migrateThrough(17);
   assert.equal((await db.query("select count(*)::int n from crm_account_email_limits")).rows[0].n,0);
@@ -66,6 +66,8 @@ async function main(){
   const beforeVisibility=await snapshot();
   await migrate(drizzle(db),{migrationsFolder:'drizzle'});
   assert.deepEqual(await snapshot(),beforeVisibility);
+  assert.equal((await db.query("select count(*)::int n from deals where team_id is not null")).rows[0].n,0);
+  assert.equal((await db.query('select count(*)::int n from crm_sales_teams')).rows[0].n,0);
   assert.equal((await db.query('select count(*)::int n from crm_note_imports')).rows[0].n,0);
   const historicalIntake = await db.query('select assigned_owner_id, routing_reason from crm_lead_intakes where deal_id=$1',[created.dealId]);
   assert.deepEqual(historicalIntake.rows, [{ assigned_owner_id: null, routing_reason: null }]);
@@ -83,7 +85,7 @@ async function main(){
   await db.query("update crm_users set provider_uid='already-bound-other-uid' where id=$1",[user]);assert.equal((await authPost(request({action:'session',idToken:token}))).status,409);await db.query('update crm_users set provider_uid=$1 where id=$2',[uid,user]);
   await migrate(drizzle(db),{migrationsFolder:'drizzle'});assert.deepEqual(await snapshot(),beforeVisibility);const reopened=await crmGet(request(undefined,cookie));assert.equal(reopened.status,200);const data=await reopened.json();assert.equal(data.companies[0].id,company);assert.equal(data.people[0].id,person);assert.equal(data.deals[0].valueCents,12345);assert.equal(data.deals[0].pipelineId,'default');assert.equal(data.deals[0].stage,'Discovery');assert.equal(data.pipelines[0].id,'default');
   assert.deepEqual((await db.query('select from_stage,to_stage from deal_stage_events where deal_id=$1',[deal])).rows,[{from_stage:'Lead',to_stage:'Discovery'}]);assert.equal(data.tasks[0].assigneeId,user);assert.equal(data.tasks[0].cancelledAt,null);assert.equal(data.tasks[0].archivedAt,null);assert.equal(data.tasks[0].archivedBy,null);assert.equal(data.notes[0].body,'Historical context');
-  console.log('Historical migrations0–14 →24 preserve linked CRM, tasks, fields/zero, list/view and private mail ownership/bytes. Legacy session invalidated; unverified link denied; verified native UID binds once to same internal Admin; intake visibility backfill, repeat migration and record reopen pass.');
+  console.log('Historical migrations0–14 →25 preserve linked CRM, tasks, fields/zero, list/view and private mail ownership/bytes. Legacy session invalidated; unverified link denied; verified native UID binds once to same internal Admin; intake visibility backfill, repeat migration and record reopen pass.');
  }finally{if(uid)await tenantAuth().deleteUser(uid);await db.end();rmSync(dir,{recursive:true,force:true})}
 }
 void main().then(()=>process.exit(0),e=>{console.error(e);process.exit(1)});
