@@ -7,7 +7,7 @@ import { planRows } from '../../../server/csv-transfer';
 import { NoteCsvError, transferNotes } from '../../../server/note-csv';
 import { CSV_MAX_BYTES, CSV_MAX_ROWS, NOTE_CSV_MAX_BYTES, parseCsv, serializeCsv, type ImportMode, type ImportType, type RowOutcome } from '../../../shared/csv';
 
-import { visibleToRole } from '../../../server/record-visibility';
+import { dealTeamScope, visibleToRole } from '../../../server/record-visibility';
 
 export const dynamic = 'force-dynamic';
 class CsvError extends Error { constructor(message: string, public status = 400) { super(message); } }
@@ -27,14 +27,20 @@ async function boundedForm(request: Request) {
   return new Request(request.url, { method: 'POST', headers: { 'content-type': request.headers.get('content-type')! }, body: Buffer.concat(parts) }).formData();
 }
 export async function GET(request: Request) { try {
-  const { workspaceId, role } = await workspaceAccess(request);
-  const type = typeOf(new URL(request.url).searchParams.get('type'));
+  const { workspaceId, role, user } = await workspaceAccess(request);
+  const requested = new URL(request.url).searchParams.get('type');
+  const type = requested === 'deals' ? requested : typeOf(requested);
   const db = getDb();
-  const rows = type === 'companies'
+  const rows = type === 'deals'
+    ? await db.select({ name: deals.name, stage: deals.stage, owner: deals.owner, currency: deals.currency,
+        valueCents: sql<string>`${deals.valueCents}::text` }).from(deals)
+      .where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role), dealTeamScope(user.id)))
+      .orderBy(deals.id).limit(CSV_MAX_ROWS + 1)
+    : type === 'companies'
     ? await db.select({ domain: companies.domain, name: companies.name, description: companies.description }).from(companies).where(and(eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt), visibleToRole(companies, role))).orderBy(companies.id).limit(CSV_MAX_ROWS + 1)
     : await db.select({ email: people.email, name: people.name, companyDomain: role === 'Viewer' ? sql<string | null>`case when not ${companies.intakeRestricted} then ${companies.domain} end` : companies.domain }).from(people).innerJoin(companies, and(eq(people.companyId, companies.id), eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).where(and(eq(people.workspaceId, workspaceId), isNull(people.deletedAt), visibleToRole(people, role))).orderBy(people.id).limit(CSV_MAX_ROWS + 1);
   if (rows.length > CSV_MAX_ROWS) throw new CsvError(`Export exceeds ${CSV_MAX_ROWS} records.`, 409);
-  const headers = type === 'companies' ? ['domain', 'name', 'description'] : ['email', 'name', 'companyDomain'];
+  const headers = type === 'deals' ? ['name', 'stage', 'owner', 'currency', 'valueCents'] : type === 'companies' ? ['domain', 'name', 'description'] : ['email', 'name', 'companyDomain'];
   const csv = serializeCsv([headers, ...rows.map(row => headers.map(field => (row as Record<string, string | null>)[field]))]);
   return new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="folio-${type}.csv"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 } catch (error) { return fail(error); } }

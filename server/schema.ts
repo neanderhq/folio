@@ -1,6 +1,6 @@
 import { DEFAULT_PIPELINE_ID, type PipelineStage } from '../shared/pipelines';
 import type { ListViewConfig } from '../shared/lists';
-import { pgTable, serial, varchar, text, integer, timestamp, date, boolean, index, uuid, primaryKey, jsonb, uniqueIndex } from 'drizzle-orm/pg-core';
+import { pgTable, serial, varchar, text, integer, timestamp, date, boolean, index, uuid, primaryKey, jsonb, uniqueIndex, foreignKey } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('crm_users', { id: uuid('id').defaultRandom().primaryKey(), email: varchar('email', { length: 254 }).notNull().unique(), passwordHash: text('password_hash'), providerUid: varchar('provider_uid', {length:128}).unique(), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull() });
 export const workspaces = pgTable('crm_workspaces', { id: uuid('id').defaultRandom().primaryKey(), name: varchar('name', { length: 120 }).notNull(), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull() });
@@ -30,8 +30,19 @@ export const dealPipelines = pgTable('crm_deal_pipelines', {
   version: integer('version').notNull().default(1),
   stages: jsonb('stages').$type<PipelineStage[]>().notNull(),
 }, t => [primaryKey({ columns: [t.workspaceId, t.id] })]);
+export const salesTeams = pgTable('crm_sales_teams', {
+  workspaceId: uuid('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+  id: uuid('id').defaultRandom().notNull(),
+  name: varchar('name', { length: 80 }).notNull(),
+  memberIds: uuid('member_ids').array().notNull(),
+  version: integer('version').notNull().default(1),
+}, t => [
+  primaryKey({ columns: [t.workspaceId, t.id] }),
+  uniqueIndex('crm_sales_teams_name_idx').on(t.workspaceId, t.name),
+]);
 export const deals = pgTable('deals', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
+  teamId: uuid('team_id'),
   intakeRestricted: boolean('intake_restricted').notNull().default(false),
   id: serial('id').primaryKey(), name: varchar('name', { length: 120 }).notNull(),
   companyId: integer('company_id').notNull().references(() => companies.id, { onDelete: 'restrict' }),
@@ -44,7 +55,9 @@ export const deals = pgTable('deals', {
   wonClosedAt: timestamp('won_closed_at', { withTimezone: true }),
   version: integer('version').notNull().default(1),
   deletedAt: timestamp('deleted_at', { withTimezone: true }), mergedIntoId: integer('merged_into_id'), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
-}, t => [index('deals_company_idx').on(t.companyId), index('deals_person_idx').on(t.personId), index('deals_stage_idx').on(t.stage), index('deals_name_idx').on(t.name)]);
+}, t => [index('deals_company_idx').on(t.companyId), index('deals_person_idx').on(t.personId), index('deals_stage_idx').on(t.stage), index('deals_name_idx').on(t.name), index('deals_team_idx').on(t.workspaceId, t.teamId),
+  foreignKey({ name: 'deals_workspace_team_fk', columns: [t.workspaceId, t.teamId], foreignColumns: [salesTeams.workspaceId, salesTeams.id] }),
+]);
 export const dealStageEvents = pgTable('deal_stage_events', {
   id: serial('id').primaryKey(),
   workspaceId: uuid('workspace_id').references(() => workspaces.id),

@@ -203,7 +203,7 @@ async function checkStageBatch({ page, readCrm, stageBatch, check }) {
   await page.reload();
 }
 
-export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal, stageBatch, namedPipelines, territoryFixture }) {
+export async function checkHostedIntake({ origin, cookie, workspaceId, company, person, user, readCrm, browserDeal, stageBatch, namedPipelines, territoryFixture, teamFixture }) {
   const runtime = '/certification-browser/probe.mjs';
   const { verifyBrowser } = await import(runtime);
   await verifyBrowser({ origin, cookie, scenario: 'folio-intake-booking-recovery' }, async (page, check) => {
@@ -301,6 +301,40 @@ export async function checkHostedIntake({ origin, cookie, workspaceId, company, 
       await page.reload();
       await reason.waitFor();
       check('intake-routing-reason-after-reload', true);
+      await page.goto(start.href);
+    }
+    if (teamFixture) {
+      const record = new URL('/', origin);
+      record.search = new URLSearchParams({
+        workspace: teamFixture.workspaceId, recordType: 'deal', recordId: String(teamFixture.dealId),
+      }).toString();
+      await page.goto(record.href);
+      const details = page.getByRole('dialog', { name: 'Record details', exact: true });
+      const title = details.getByRole('heading', { name: teamFixture.name, exact: true });
+      await title.waitFor();
+      await page.reload();
+      await title.waitFor();
+      assert.equal(await details.getByRole('combobox', { name: 'Pipeline stage', exact: true }).isDisabled(), true);
+      await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
+      await page.getByRole('button', { name: 'Search ⌘ K', exact: true }).click();
+      const search = page.getByRole('dialog', { name: 'Search workspace', exact: true });
+      await search.getByRole('searchbox', { name: 'Search loaded records', exact: true }).fill(teamFixture.name);
+      await search.getByRole('button').filter({ has: page.getByText(teamFixture.name, { exact: true }) }).click();
+      await title.waitFor();
+      assert.equal(await details.getByRole('combobox', { name: 'Pipeline stage', exact: true }).isDisabled(), true);
+      await details.getByRole('button', { name: 'Close dialog', exact: true }).click();
+      await navigation.getByRole('button', { name: 'Deals', exact: true }).click();
+      const stageDisabled = name => page.getByLabel('Stage for ' + name, { exact: true }).isDisabled();
+      assert.equal(await stageDisabled(teamFixture.name), true);
+      assert.equal(await stageDisabled(teamFixture.sharedName), false);
+      await page.getByRole('combobox', { name: 'View', exact: true }).click();
+      await page.getByRole('option', { name: 'Table', exact: true }).click();
+      assert.equal(await stageDisabled(teamFixture.name), true);
+      assert.equal(await stageDisabled(teamFixture.sharedName), false);
+      const selectionDisabled = (name, id) => page.getByLabel(`Select ${name} (deal #${id})`, { exact: true }).isDisabled();
+      assert.equal(await selectionDisabled(teamFixture.name, teamFixture.dealId), true);
+      assert.equal(await selectionDisabled(teamFixture.sharedName, teamFixture.sharedId), false);
+      check('admin-deal-scope-read-only', true);
       await page.goto(start.href);
     }
     await checkIntakeDraftSignOut({ page, origin, company, person, user });

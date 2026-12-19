@@ -7,22 +7,22 @@ import { deals, tasks } from '../../../server/schema';
 import { currentReport } from '../../../server/reports';
 import { activeRecordIds } from '../../../server/record-lifecycle';
 
-import { activeTask, visibleToRole } from '../../../server/record-visibility';
+import { activeTask, dealTeamScope, linkedDealScope, visibleToRole } from '../../../server/record-visibility';
 
 export const dynamic = 'force-dynamic';
 export async function GET(request: Request) { try {
-  const { workspaceId, role } = await workspaceAccess(request);
+  const { workspaceId, role, user } = await workspaceAccess(request);
   const url = new URL(request.url), timeZone = url.searchParams.get('timeZone') || 'UTC';
   try { new Intl.DateTimeFormat('en-US', { timeZone }).format(); } catch { throw new AccessError('Choose a valid time zone.', 400); }
   if (timeZone.length > 100) throw new AccessError('Choose a valid time zone.', 400);
   const db = getDb();
-  const [dealRows, taskRows, pipelines] = await Promise.all([
-    db.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role))).limit(501),
-    db.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), activeTask())).limit(501),
-    workspacePipelines(db, workspaceId),
-  ]);
+  const [dealRows, taskRows, pipelines, visible] = await db.transaction(tx => Promise.all([
+    tx.select().from(deals).where(and(eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role), dealTeamScope(user.id))).limit(501),
+    tx.select().from(tasks).where(and(eq(tasks.workspaceId, workspaceId), activeTask(), linkedDealScope(tasks.targetType, tasks.targetId, workspaceId, user.id))).limit(501),
+    workspacePipelines(tx, workspaceId),
+    activeRecordIds(workspaceId, role, user.id, tx),
+  ]), { isolationLevel: 'repeatable read', accessMode: 'read only' });
   if (dealRows.length > 500 || taskRows.length > 500) throw new AccessError('Reports require a workspace below the 500-record limit.', 409);
-  const visible = await activeRecordIds(workspaceId, role);
   const activeTasks = taskRows.filter(task => visible(task.targetType, task.targetId));
   const report = currentReport(dealRows, activeTasks, timeZone, undefined, pipelines);
   const metric = url.searchParams.get('metric');

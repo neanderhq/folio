@@ -1,8 +1,9 @@
+import { dealTeamScope } from '../../../../server/record-visibility';
 import { NextResponse } from 'next/server';
 import { AccessError, sameOrigin, workspaceAccess } from '../../../../server/auth';
 import { getDb } from '../../../../server/db';
 import { readBodyText } from '../../../../server/request-body';
-import { recordLifecycleEvents, users } from '../../../../server/schema';
+import { deals, recordLifecycleEvents, users } from '../../../../server/schema';
 import { and, eq, or, sql } from 'drizzle-orm';
 import { StageRequirementsError } from '../../../../server/stage-requirements';
 import { LifecycleError, mergeRecords, previewMerge, recordId, recordType, recordVersion, resolveRecord, restoreRecord, softDelete, trashRecords, type Resolution } from '../../../../server/record-lifecycle';
@@ -28,19 +29,22 @@ async function bodyOf(request: Request) {
 export async function GET(request: Request) { try {
   const access = await workspaceAccess(request);
   const params = new URL(request.url).searchParams;
-  if (params.get('action') === 'resolve') return NextResponse.json(await resolveRecord(access.workspaceId, recordType(params.get('type')), recordId(params.get('id')), access.role));
+  if (params.get('action') === 'resolve') return NextResponse.json(await resolveRecord(access.workspaceId, recordType(params.get('type')), recordId(params.get('id')), access.role, access.user.id));
   if (params.get('action') === 'history') {
     const type = recordType(params.get('type')), id = recordId(params.get('id'));
     return await getDb().transaction(async tx => {
-      await resolveRecord(access.workspaceId, type, id, access.role, tx);
+      await resolveRecord(access.workspaceId, type, id, access.role, access.user.id, tx);
       const events = await tx.select({ id: recordLifecycleEvents.id, action: recordLifecycleEvents.action, recordId: recordLifecycleEvents.recordId, details: recordLifecycleEvents.details, createdAt: recordLifecycleEvents.createdAt, actorEmail: users.email }).from(recordLifecycleEvents).innerJoin(users, eq(recordLifecycleEvents.actorId, users.id))
-        .where(and(eq(recordLifecycleEvents.workspaceId, access.workspaceId), eq(recordLifecycleEvents.recordType, type), or(eq(recordLifecycleEvents.recordId, id), sql`${recordLifecycleEvents.details}->>'targetId' = ${String(id)}`))).orderBy(recordLifecycleEvents.id).limit(500);
+        .where(and(eq(recordLifecycleEvents.workspaceId, access.workspaceId), eq(recordLifecycleEvents.recordType, type), or(eq(recordLifecycleEvents.recordId, id), sql`${recordLifecycleEvents.details}->>'targetId' = ${String(id)}`),
+          type === 'deal' ? sql`exists (select 1 from ${deals}
+            where ${deals.workspaceId} = ${access.workspaceId} and ${deals.id} = ${recordLifecycleEvents.recordId}
+              and ${dealTeamScope(access.user.id)})` : undefined)).orderBy(recordLifecycleEvents.id).limit(500);
       return NextResponse.json({ events });
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
   }
   if (params.get('action') === 'trash') {
     if (access.role === 'Viewer') throw new AccessError('Viewers cannot inspect deleted records.', 403);
-    return NextResponse.json({ records: await trashRecords(access.workspaceId) });
+    return NextResponse.json({ records: await trashRecords(access.workspaceId, access.user.id) });
   }
   throw new LifecycleError('Choose a record action.');
 } catch (error) { return fail(error); } }
