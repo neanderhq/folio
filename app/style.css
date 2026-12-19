@@ -517,3 +517,6 @@ select:not([multiple]):not([size]):dir(rtl) { background-position: left 12px cen
 @media (max-width: 640px) {
   select:not([multiple]):not([size]) { min-height: 44px; font-size: 16px; }
 }
+
+.heading:has(+ :is(.success, .alert, .warning)) { margin-bottom: 12px; }
+:is(.success, .alert, .warning) + .feature-card-grid { margin-top: 12px; }
