@@ -7,6 +7,12 @@ const origin = new URL(process.env.NEANDER_CERTIFICATION_ORIGIN);
 assert.equal(origin.protocol, 'https:');
 assert.equal(origin.href, origin.origin + '/');
 
+const editor = { address: process.env.NEANDER_CERTIFICATION_EDITOR_INBOX, token: process.env.NEANDER_CERTIFICATION_EDITOR_MAIL_TOKEN };
+const reviewer = { address: process.env.NEANDER_CERTIFICATION_REVIEWER_INBOX, token: process.env.NEANDER_CERTIFICATION_REVIEWER_MAIL_TOKEN };
+const observer = { address: process.env.NEANDER_CERTIFICATION_OBSERVER_INBOX, token: process.env.NEANDER_CERTIFICATION_OBSERVER_MAIL_TOKEN };
+for (const inbox of [editor, reviewer, observer]) assert.ok(inbox.address && inbox.token, 'Require separate run-scoped teammate inboxes');
+assert.equal(new Set([process.env.NEANDER_CERTIFICATION_INBOX, editor.address, reviewer.address, observer.address]).size, 4);
+
 let cookie;
 let workspaceId;
 async function request(path, expected, method = 'GET', body) {
@@ -24,10 +30,7 @@ async function request(path, expected, method = 'GET', body) {
 }
 
 async function checkStageRoles(settings, transition, asMember, pipeline, admin) {
-  const address = `folio-stage-${run}@${email.split('@')[1]}`;
-  const credentials = { address, password: randomUUID() + 'aA1!' };
-  const inbox = await mail('/accounts', 201, { method: 'POST', body: credentials });
-  const { token } = await mail('/token', 200, { method: 'POST', body: credentials });
+  const { address, token } = editor;
   const adminCookie = cookie;
   try {
     const invitation = await (await request('/api/invitations', 201, 'POST', { action: 'invite', email: address, role: 'Member' })).json();
@@ -58,16 +61,12 @@ async function checkStageRoles(settings, transition, asMember, pipeline, admin) 
     return { moved, territoryFixture, teamFixture };
   } finally {
     cookie = adminCookie;
-    await mail('/accounts/' + encodeURIComponent(inbox.id), 204, { token, method: 'DELETE' });
   }
 }
 
 async function verifyDealTeamScope({ adminCookie, memberCookie, address }) {
   const home = workspaceId;
-  const secondAddress = `folio-team-b-${run}@${email.split('@')[1]}`;
-  const credentials = { address: secondAddress, password: randomUUID() + 'aA1!' };
-  const inbox = await mail('/accounts', 201, { method: 'POST', body: credentials });
-  const { token: mailAccess } = await mail('/token', 200, { method: 'POST', body: credentials });
+  const { address: secondAddress, token: mailAccess } = reviewer;
   const json = async (...args) => (await request(...args)).json();
   const crm = (status = 200, method = 'GET', body) => json('/api/crm', status, method, body);
   const team = (action, status, body) => json('/api/sales-teams', status, 'POST', { action, ...body });
@@ -191,7 +190,6 @@ async function verifyDealTeamScope({ adminCookie, memberCookie, address }) {
   } finally {
     cookie = memberCookie;
     workspaceId = home;
-    await mail('/accounts/' + encodeURIComponent(inbox.id), 204, { token: mailAccess, method: 'DELETE' });
   }
 }
 
@@ -360,10 +358,7 @@ async function noteCsv(lines, action = 'preview', review, expected = 200) {
 
 async function verifyViewer(lines, review, ordinary, importedHistoryPath) {
   // Give the colleague a separate verified account and mailbox on the disposable mail service.
-  const address = `folio-viewer-${run}@${email.split('@')[1]}`;
-  const credentials = { address, password: randomUUID() + 'aA1!' };
-  const inbox = await mail('/accounts', 201, { method: 'POST', body: credentials });
-  const { token } = await mail('/token', 200, { method: 'POST', body: credentials });
+  const { address, token } = observer;
   const adminCookie = cookie;
   try {
     const invitation = await (await request('/api/invitations', 201, 'POST', {
@@ -391,7 +386,6 @@ async function verifyViewer(lines, review, ordinary, importedHistoryPath) {
     }
   } finally {
     cookie = adminCookie;
-    await mail('/accounts/' + encodeURIComponent(inbox.id), 204, { token, method: 'DELETE' });
   }
 }
 
