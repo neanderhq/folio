@@ -47,6 +47,30 @@ async function main() {
   assert.deepEqual((await call(fieldsGet, m)).data.stageRequirements.Proposal, config.fieldKeys);
   assert.deepEqual((await call(fieldsGet, outsider)).data.stageRequirements, {});
 
+  const proposal = { type: 'deal', name: 'Fictional direct proposal', companyId: company.id,
+    personId: person.id, stage: 'Proposal', owner: deal.owner, valueCents: 0 };
+  const workspaceEventCount = async () => (await db.query(
+    'select count(*)::int as count from deal_stage_events where workspace_id=$1', [admin.workspace],
+  )).rows[0].count;
+  const beforeCreate = await workspaceEventCount();
+  const invalidCreate = await call(crmPost, m, proposal);
+  assert.equal(invalidCreate.status, 422);
+  assert.deepEqual(invalidCreate.data.missingStageFields, ['Qualified']);
+  const rejectedRows = await db.query('select id from deals where workspace_id=$1 and name=$2', [admin.workspace, proposal.name]);
+  assert.deepEqual(rejectedRows.rows, [], 'Rejected creation rolls back the deal');
+  assert.equal(await workspaceEventCount(), beforeCreate, 'Rejected creation writes no stage event');
+
+  const validCreate = await call(crmPost, m, { ...proposal, customValues: { [fieldId]: false } });
+  assert.equal(validCreate.status, 201);
+  const createdDeal = (await call(crmGet, m)).data.deals.find((row: { id: number }) => row.id === validCreate.data.id);
+  assert.equal(createdDeal?.stage, 'Proposal');
+  const createdValues = (await call(fieldsGet, m)).data.values;
+  assert.equal(createdValues.find((row: { fieldId: string; recordId: number }) =>
+    row.fieldId === fieldId && row.recordId === validCreate.data.id)?.value, false);
+  const createdEvents = await db.query('select from_stage, to_stage from deal_stage_events where deal_id=$1', [validCreate.data.id]);
+  assert.deepEqual(createdEvents.rows, [{ from_stage: null, to_stage: 'Proposal' }]);
+  assert.equal((await call(crmPost, m, { ...proposal, name: 'Fictional ungated lead', stage: 'Lead' })).status, 201);
+
   const eventCount = async () => (await db.query('select count(*) from deal_stage_events where deal_id=$1', [deal.id])).rows[0].count;
   const initialEvents = Number(await eventCount());
   const merge = { type: 'deal', sourceId: earlierProposal.data.id, targetId: deal.id };

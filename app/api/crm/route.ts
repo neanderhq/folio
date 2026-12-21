@@ -302,7 +302,49 @@ export async function POST(request: Request) { try {
   switch (b.type) {
     case 'company': { const name=required(b.name,'Company name',120), description=optional(b.description,'Description',500), domain=domainOf(b.domain); row = await db.transaction(async tx => { await tx.execute(identityLock(workspaceId)); await capacity(tx, 'company', workspaceId); if (domain) { const duplicate=await tx.select({id:companies.id}).from(companies).where(and(eq(companies.workspaceId,workspaceId),isNull(companies.deletedAt),sql`lower(${companies.domain}) = ${domain}`)).limit(1); if (duplicate.length) throw new InputError('A company with this domain already exists in this workspace.',409); } await tx.execute(customLock(workspaceId)); const inserted = await tx.insert(companies).values({ workspaceId, name, description, domain }).returning(); await saveCustomValues(tx, workspaceId, 'company', inserted[0].id, b.customValues, true); return inserted; }); break; }
     case 'person': { const companyId = id(b.companyId); const name=required(b.name,'Person name',120), email = emailOf(b.email); row = await db.transaction(async tx => { await tx.execute(identityLock(workspaceId)); await capacity(tx, 'person', workspaceId); const [company] = await tx.select({id:companies.id}).from(companies).where(and(eq(companies.id,companyId),eq(companies.workspaceId,workspaceId),isNull(companies.deletedAt))).limit(1); if (!company) throw new InputError('The linked company changed. Review the person and try again.',409); if (email) { const duplicate=await tx.select({id:people.id}).from(people).where(and(eq(people.workspaceId,workspaceId),isNull(people.deletedAt),sql`lower(${people.email}) = ${email}`)).limit(1); if (duplicate.length) throw new InputError('A person with this email already exists in this workspace.',409); } await tx.execute(customLock(workspaceId)); const inserted = await tx.insert(people).values({ workspaceId, name, email, companyId }).returning(); await saveCustomValues(tx, workspaceId, 'person', inserted[0].id, b.customValues, true); return inserted; }); break; }
-    case 'deal': { const companyId=id(b.companyId), personId=id(b.personId); await exists('company',companyId,workspaceId); const person = await db.select().from(people).where(and(eq(people.id,personId), eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(1); if (!person.length) throw new InputError('The linked person was not found.',404); if (person[0].companyId !== companyId) throw new InputError('The person must belong to the selected company.'); const selectedCurrency=currency(b.currency ?? 'USD'); const valueCents = Number(b.valueCents); if (!Number.isSafeInteger(valueCents) || valueCents < 0 || valueCents > 2147483647) throw new InputError('Value must be a nonnegative whole number of currency minor units.'); const name=required(b.name,'Deal name',120), owner=required(b.owner,'Owner',80); row = await db.transaction(async tx => { await tx.execute(identityLock(workspaceId)); await capacity(tx, 'deal', workspaceId); const pipeline = await findPipeline(tx, workspaceId, b.pipelineId); const selected = selectPipelineStage(pipeline, b.stage); const selectedStage = selected.id; const reason = lostReason(b.lostReason, selectedStage); const [linkedCompany]=await tx.select({id:companies.id}).from(companies).where(and(eq(companies.id,companyId),eq(companies.workspaceId,workspaceId),isNull(companies.deletedAt))).limit(1); const [linkedPerson]=await tx.select({id:people.id,companyId:people.companyId}).from(people).where(and(eq(people.id,personId),eq(people.workspaceId,workspaceId),isNull(people.deletedAt))).limit(1); if(!linkedCompany||!linkedPerson||linkedPerson.companyId!==companyId) throw new InputError('The linked company or person changed. Review the deal and try again.',409); await tx.execute(customLock(workspaceId)); const now = new Date(); const inserted = await tx.insert(deals).values({ workspaceId, name, companyId, personId, pipelineId:pipeline.id, stage:selectedStage, owner, valueCents, currency:selectedCurrency, lostReason:reason, wonClosedAt:stageOutcome(selectedStage)==='won'?now:null }).returning(); await tx.insert(dealStageEvents).values({ workspaceId, dealId:inserted[0].id, fromStage:null, toStage:selectedStage, toLabel:eventStageLabel(pipeline, selected), changedAt:now, lostReason:reason }); await saveCustomValues(tx, workspaceId, 'deal', inserted[0].id, b.customValues, true); return inserted; }); break; }
+    case 'deal': {
+      const companyId = id(b.companyId), personId = id(b.personId);
+      await exists('company', companyId, workspaceId);
+      const [person] = await db.select().from(people)
+        .where(and(eq(people.id, personId), eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(1);
+      if (!person) throw new InputError('The linked person was not found.', 404);
+      if (person.companyId !== companyId) throw new InputError('The person must belong to the selected company.');
+      const selectedCurrency = currency(b.currency ?? 'USD');
+      const valueCents = Number(b.valueCents);
+      if (!Number.isSafeInteger(valueCents) || valueCents < 0 || valueCents > 2147483647)
+        throw new InputError('Value must be a nonnegative whole number of currency minor units.');
+      const name = required(b.name, 'Deal name', 120), owner = required(b.owner, 'Owner', 80);
+      row = await db.transaction(async tx => {
+        await tx.execute(identityLock(workspaceId));
+        await capacity(tx, 'deal', workspaceId);
+        const pipeline = await findPipeline(tx, workspaceId, b.pipelineId);
+        const selected = selectPipelineStage(pipeline, b.stage);
+        const selectedStage = selected.id;
+        const reason = lostReason(b.lostReason, selectedStage);
+        const [linkedCompany] = await tx.select({ id: companies.id }).from(companies)
+          .where(and(eq(companies.id, companyId), eq(companies.workspaceId, workspaceId), isNull(companies.deletedAt))).limit(1);
+        const [linkedPerson] = await tx.select({ id: people.id, companyId: people.companyId }).from(people)
+          .where(and(eq(people.id, personId), eq(people.workspaceId, workspaceId), isNull(people.deletedAt))).limit(1);
+        if (!linkedCompany || !linkedPerson || linkedPerson.companyId !== companyId)
+          throw new InputError('The linked company or person changed. Review the deal and try again.', 409);
+        await tx.execute(customLock(workspaceId));
+        const now = new Date();
+        const inserted = await tx.insert(deals).values({
+          workspaceId, name, companyId, personId, pipelineId: pipeline.id, stage: selectedStage,
+          owner, valueCents, currency: selectedCurrency, lostReason: reason,
+          wonClosedAt: stageOutcome(selectedStage) === 'won' ? now : null,
+        }).returning();
+        const [deal] = inserted;
+        await saveCustomValues(tx, workspaceId, 'deal', deal.id, b.customValues, true);
+        await checkStageRequirements(tx, workspaceId, deal.id, selectedStage, deal);
+        await tx.insert(dealStageEvents).values({
+          workspaceId, dealId: deal.id, fromStage: null, toStage: selectedStage,
+          toLabel: eventStageLabel(pipeline, selected), changedAt: now, lostReason: reason,
+        });
+        return inserted;
+      });
+      break;
+    }
     case 'note': { const type=targetType(b.targetType), targetId=id(b.targetId); const body=required(b.body,'Note',2000); row = await db.transaction(async tx => { await tx.execute(identityLock(workspaceId)); await capacity(tx, 'note', workspaceId); const table=tableFor(type); const [target]=await tx.select({id:table.id}).from(table).where(and(eq(table.id,targetId),eq(table.workspaceId,workspaceId),isNull(table.deletedAt), type === 'deal' ? dealTeamScope(user.id, 'write') : undefined)).limit(1); if (!target) throw new InputError('The linked record changed. Review the note and try again.',409); return tx.insert(notes).values({ workspaceId, targetType:type, targetId, body }).returning(); }); break; }
     case 'task': { const type=targetType(b.targetType), targetId=id(b.targetId), dueDate=dueDateOf(b.dueDate), title=required(b.title,'Task title',160), assigneeId=assigneeOf(b.assigneeId); row = await db.transaction(async tx => { await tx.execute(identityLock(workspaceId)); await capacity(tx, 'task', workspaceId); const targetTable=tableFor(type); const [target]=await tx.select({id:targetTable.id}).from(targetTable).where(and(eq(targetTable.id,targetId),eq(targetTable.workspaceId,workspaceId),isNull(targetTable.deletedAt), type === 'deal' ? dealTeamScope(user.id, 'write') : undefined)).limit(1); if(!target) throw new InputError('The linked record was not found.',404); if(assigneeId){const [member]=await tx.select({userId:memberships.userId}).from(memberships).where(and(eq(memberships.workspaceId,workspaceId),eq(memberships.userId,assigneeId))).limit(1); if(!member) throw new InputError('Choose a member of this workspace.',404);} const inserted=await tx.insert(tasks).values({workspaceId,targetType:type,targetId,title,dueDate,assigneeId}).returning(); if(assigneeId && assigneeId!==user.id) await tx.insert(notifications).values({workspaceId,recipientId:assigneeId,actorId:user.id,taskId:inserted[0].id,kind:'task_assigned',taskVersion:inserted[0].version}); return inserted; }); break; }
     default: throw new InputError('Choose a valid record type.');
