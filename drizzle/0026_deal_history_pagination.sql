@@ -1,5 +1,8 @@
 -- The source deal stays on each event for display and audit. Only the history
 -- lookup key moves when a deal (possibly an earlier survivor) is retired.
+-- Take the deals lock before the event table lock, matching a stage write or merge.
+LOCK TABLE deals IN SHARE ROW EXCLUSIVE MODE;
+--> statement-breakpoint
 ALTER TABLE "deal_stage_events" ADD COLUMN "history_target_id" integer;
 --> statement-breakpoint
 WITH RECURSIVE lineage(workspace_id, deal_id, target_id) AS (

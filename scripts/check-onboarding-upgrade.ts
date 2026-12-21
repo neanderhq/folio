@@ -7,6 +7,7 @@ import {mkdtempSync,mkdirSync,readFileSync,writeFileSync,copyFileSync,rmSync} fr
 import {join} from 'node:path';import{tmpdir}from'node:os';
 import {POST as authPost,GET as authGet}from'../app/api/auth/route';
 import {GET as crmGet}from'../app/api/crm/route';
+import {GET as dealHistoryGet}from'../app/api/deals/history/route';
 import{fixtureToken}from'./support/auth-fixture';
 import{tenantAuth}from'../server/managed-identity';
 async function main(){
@@ -28,6 +29,20 @@ async function main(){
   const company=(await db.query("insert into companies(workspace_id,name,domain)values($1,'Historical Cedar','historical.example.test')returning id",[workspace])).rows[0].id;const person=(await db.query("insert into people(workspace_id,name,email,company_id)values($1,'Historical Mira','mira@example.test',$2)returning id",[workspace,company])).rows[0].id;const deal=(await db.query("insert into deals(workspace_id,name,company_id,person_id,owner,value_cents,currency)values($1,'Historical renewal',$2,$3,'Mira',12345,'USD')returning id",[workspace,company,person])).rows[0].id;
   await db.query("update deals set stage='Discovery' where id=$1",[deal]);
   await db.query("insert into deal_stage_events(workspace_id,deal_id,from_stage,to_stage) values($1,$2,'Lead','Discovery')",[workspace,deal]);
+  const earlierDealIds: number[] = [];
+  let survivor = deal;
+  for (const name of ['Historical merged deal', 'Historical original deal']) {
+   const { rows: [earlier] } = await db.query<{ id: number }>(`
+     INSERT INTO deals (workspace_id, name, company_id, person_id, owner, deleted_at, merged_into_id)
+     VALUES ($1, $2, $3, $4, 'Mira', now(), $5) RETURNING id
+   `, [workspace, name, company, person, survivor]);
+   await db.query(`INSERT INTO deal_stage_events (workspace_id, deal_id, from_stage, to_stage, lost_reason)
+     VALUES ($1, $2, 'Discovery', 'Lost', 'Fictional legacy loss reason')`, [workspace, earlier.id]);
+   await db.query(`INSERT INTO crm_record_lifecycle_events (workspace_id, actor_id, record_type, record_id, action, details)
+     VALUES ($1, $2, 'deal', $3, 'merge', jsonb_build_object('targetId', $4::integer))`, [workspace, user, earlier.id, survivor]);
+   survivor = earlier.id;
+   earlierDealIds.push(earlier.id);
+  }
   await db.query("insert into notes(workspace_id,target_type,target_id,body)values($1,'company',$2,'Historical context')",[workspace,company]);await db.query("insert into tasks(workspace_id,target_type,target_id,title,assignee_id)values($1,'deal',$2,'Historical follow-up',$3)",[workspace,deal,user]);
   const field=(await db.query("insert into crm_custom_fields(workspace_id,object_type,name,kind)values($1,'deal','Fit score','number')returning id",[workspace])).rows[0].id;await db.query("insert into crm_custom_values(field_id,workspace_id,record_id,value)values($1,$2,$3,'0')",[field,workspace,deal]);
   const list=(await db.query("insert into crm_lists(workspace_id,creator_id,name,object_type,visibility)values($1,$2,'Historical pipeline','deal','shared')returning id",[workspace,user])).rows[0].id;await db.query("insert into crm_list_entries(list_id,record_id)values($1,$2)",[list,deal]);await db.query("insert into crm_list_views(list_id,name,kind,config)values($1,'Historical view','table',$2)",[list,JSON.stringify({filter:'all',sort:'name',columns:['name']})]);
@@ -85,7 +100,16 @@ async function main(){
   await db.query("update crm_users set provider_uid='already-bound-other-uid' where id=$1",[user]);assert.equal((await authPost(request({action:'session',idToken:token}))).status,409);await db.query('update crm_users set provider_uid=$1 where id=$2',[uid,user]);
   await migrate(drizzle(db),{migrationsFolder:'drizzle'});assert.deepEqual(await snapshot(),beforeVisibility);const reopened=await crmGet(request(undefined,cookie));assert.equal(reopened.status,200);const data=await reopened.json();assert.equal(data.companies[0].id,company);assert.equal(data.people[0].id,person);assert.equal(data.deals[0].valueCents,12345);assert.equal(data.deals[0].pipelineId,'default');assert.equal(data.deals[0].stage,'Discovery');assert.equal(data.pipelines[0].id,'default');
   assert.deepEqual((await db.query('select from_stage,to_stage from deal_stage_events where deal_id=$1',[deal])).rows,[{from_stage:'Lead',to_stage:'Discovery'}]);assert.equal(data.tasks[0].assigneeId,user);assert.equal(data.tasks[0].cancelledAt,null);assert.equal(data.tasks[0].archivedAt,null);assert.equal(data.tasks[0].archivedBy,null);assert.equal(data.notes[0].body,'Historical context');
-  console.log('Historical migrations0–14 →25 preserve linked CRM, tasks, fields/zero, list/view and private mail ownership/bytes. Legacy session invalidated; unverified link denied; verified native UID binds once to same internal Admin; intake visibility backfill, repeat migration and record reopen pass.');
+  const history = await dealHistoryGet(new Request(origin + '/api/deals/history?dealId=' + deal, {
+   headers: { cookie, 'x-workspace-id': workspace },
+  }));
+  assert.equal(history.status, 200);
+  const historyPage = await history.json();
+  assert.equal(historyPage.historyIncomplete, true);
+  assert.equal(historyPage.nextCursor, null);
+  assert.deepEqual(historyPage.mergedEvents.map((event: { dealId: number; lostReason: string }) => [event.dealId, event.lostReason]),
+   earlierDealIds.map(id => [id, 'Fictional legacy loss reason']));
+  console.log('Historical migrations preserve linked CRM records, transitive deal history, tasks, fields, list views and private mail. Legacy session invalidation, native account linking, intake visibility and repeat migration pass.');
  }finally{if(uid)await tenantAuth().deleteUser(uid);await db.end();rmSync(dir,{recursive:true,force:true})}
 }
 void main().then(()=>process.exit(0),e=>{console.error(e);process.exit(1)});
