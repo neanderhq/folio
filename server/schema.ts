@@ -1,5 +1,6 @@
 import { DEFAULT_PIPELINE_ID, type PipelineStage } from '../shared/pipelines';
 import type { ListViewConfig } from '../shared/lists';
+import { sql } from 'drizzle-orm';
 import { pgTable, serial, varchar, text, integer, timestamp, date, boolean, index, uuid, primaryKey, jsonb, uniqueIndex, foreignKey } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('crm_users', { id: uuid('id').defaultRandom().primaryKey(), email: varchar('email', { length: 254 }).notNull().unique(), passwordHash: text('password_hash'), providerUid: varchar('provider_uid', {length:128}).unique(), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull() });
@@ -62,13 +63,17 @@ export const dealStageEvents = pgTable('deal_stage_events', {
   id: serial('id').primaryKey(),
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
   dealId: integer('deal_id').notNull().references(() => deals.id, { onDelete: 'cascade' }),
+  historyTargetId: integer('history_target_id'),
   fromStage: varchar('from_stage', { length: 20 }),
   toStage: varchar('to_stage', { length: 20 }).notNull(),
   fromLabel: varchar('from_label', { length: 160 }),
   toLabel: varchar('to_label', { length: 160 }),
   changedAt: timestamp('changed_at', { withTimezone: true }).defaultNow().notNull(),
   lostReason: varchar('lost_reason', { length: 500 }),
-}, t => [index('deal_stage_events_workspace_idx').on(t.workspaceId, t.dealId, t.changedAt)]);
+}, t => [
+  index('deal_stage_events_page_idx').on(t.workspaceId, t.dealId, t.changedAt, t.id),
+  index('deal_stage_events_history_page_idx').on(t.workspaceId, sql`COALESCE(${t.historyTargetId}, ${t.dealId})`, t.changedAt, t.id),
+]);
 export const notes = pgTable('notes', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
   id: serial('id').primaryKey(), targetType: varchar('target_type', { length: 20 }).notNull(),
