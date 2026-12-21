@@ -555,6 +555,18 @@ try {
   const readTasks = async () => (await crm(200)).tasks.filter(task => task.targetType === 'deal' && task.targetId === gated.id);
   const correction = { ...transition, customValues: { [qualification.id]: false } };
   const { moved, territoryFixture, teamFixture } = await checkStageRoles(settings, transition, async () => {
+    const proposal = { type: 'deal', name: 'Fictional direct proposal', companyId: company.id,
+      personId: stagePerson.id, stage: 'Proposal', owner: 'Fictional owner', valueCents: 0 };
+    const invalidCreate = await crm(422, 'POST', proposal);
+    assert.deepEqual(invalidCreate.missingStageFields, ['Qualification confirmed']);
+    assert.ok(!(await crm(200)).deals.some(deal => deal.name === proposal.name), 'Rejected Member create leaves no deal');
+    const created = await crm(201, 'POST', { ...proposal, customValues: { [qualification.id]: false } });
+    assert.equal(created.stage, 'Proposal');
+    const createdHistory = await (await request('/api/deals/history?dealId=' + created.id, 200)).json();
+    assert.deepEqual(createdHistory.events.map(event => [event.fromStage, event.toStage]), [[null, 'Proposal']]);
+    const createdFields = await (await request('/api/custom-fields', 200)).json();
+    assert.ok(createdFields.values.some(item => item.fieldId === qualification.id
+      && item.recordId === created.id && item.value === false), 'Member create persists the supplied qualification');
     const invalid = await crm(422, 'PATCH', transition);
     assert.deepEqual(invalid.missingStageFields, ['Qualification confirmed'], 'Report the missing field and accept a zero expected value');
     assert.deepEqual(await readDeal(), gated, 'Rejected Member transition preserves the persisted deal');
@@ -693,7 +705,7 @@ try {
     });
   }
   reference += '; deal scope role matrix ' + JSON.stringify(teamFixture.matrix) + ', linked activity, notification revocation, list, export, totals, direct access, and transfer';
-  reference += '; distinct named pipelines, scoped move and follow-ups, history rename snapshots and retirement guard; stage requirements reject atomically and persist zero/false with one follow-up across retries; lead intake replay and both handoff outcomes; territory intake rotation across two rosters, one persisted owner and task, routing reason, replay, concurrent assignment, inactive exclusion, manual fallback and Viewer denial';
+  reference += '; distinct named pipelines, scoped move and follow-ups, history rename snapshots and retirement guard; stage requirements reject incomplete Member creates and moves, persist zero/false, and generate one move follow-up across retries; lead intake replay and both handoff outcomes; territory intake rotation across two rosters, one persisted owner and task, routing reason, replay, concurrent assignment, inactive exclusion, manual fallback and Viewer denial';
 } finally {
   await request('/api/auth', 200, 'POST', { action: 'logout' });
 }
