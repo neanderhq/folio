@@ -15,7 +15,7 @@ export default function MailSection({workspaceId,openRecord}:{workspaceId:string
  useEffect(()=>{if(error){const alert=document.getElementById('mail-capture-error');alert?.focus();alert?.scrollIntoView({block:'nearest'});}},[error]);
  const c=data?.connection,changedLabel=!!c&&label!==c.labelId;
  return <section><div className="heading"><div><p className="eyebrow">YOUR PRIVATE RELATIONSHIP CONTEXT</p><h1>Email capture</h1></div><AttioButton disabled={busy} onClick={()=>void load(true).then(()=>{setError('');setNotice('Saved settings reloaded.');}).catch(e=>setError(e.message))}>Reload saved settings</AttioButton></div><p className="subtitle">Capture selected Gmail messages without sharing your inbox.</p>
- <p className="muted">Only you can read captured subjects, participants and bodies, including on CRM records. Gmail read access covers your mailbox; a label limits what Folio imports. Connecting alone imports nothing. Sync runs only when you request it.</p>
+ <p className="muted">Only you can read captured subjects, participants and bodies, including on CRM records. Gmail read access covers your mailbox; a label limits what CRM imports. Connecting alone imports nothing. Sync runs only when you request it.</p>
  {data?.controlled&&<p role="status" className="alert">Controlled provider (test). These are fictional provider outcomes, not a live Gmail connection.</p>}
  {error&&<p id="mail-capture-error" tabIndex={-1} role="alert" className="alert">{error}</p>}{notice&&<p role="status" className="success">{notice}</p>}
  {!data&&!error&&<p role="status">Loading email capture…</p>}
