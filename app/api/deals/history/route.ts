@@ -9,7 +9,9 @@ const PAGE_SIZE = 50;
 const MAX_MERGED_DEALS = 256;
 const LINEAGE_LOOKAHEAD = MAX_MERGED_DEALS + 2; // Current deal and one overflow row.
 
-type HistoryRow = typeof dealStageEvents.$inferSelect & { cursorTime: string };
+type HistoryFields = Omit<typeof dealStageEvents.$inferSelect, 'changedAt'>;
+type HistoryRow = HistoryFields & { cursorTime: string };
+type HistoryEvent = HistoryFields & { changedAt: string };
 
 function parseCursor(value: string | null) {
   if (value === null) return null;
@@ -50,8 +52,9 @@ export async function GET(request: Request) {
         .where(and(eq(dealStageEvents.workspaceId, workspaceId), eq(dealStageEvents.dealId, dealId)))
         .orderBy(dealStageEvents.changedAt, dealStageEvents.id).limit(1);
 
-      // Merge writes persist the same edge on the retired deal and in the audit log.
-      // The inner limit bounds fan-out per parent. The unsorted outer limit stops recursion.
+      // Merge writes store the parent on the retired deal. Seek an exact range
+      // in the merge index even when one unrelated parent dominates the table.
+      // The inner limit bounds fan-out. The unsorted outer limit stops recursion.
       const { rows: lineage } = await tx.execute<{ id: number }>(sql`
         WITH RECURSIVE lineage(id) AS (
           SELECT ${dealId}::integer
@@ -60,7 +63,9 @@ export async function GET(request: Request) {
           FROM lineage parent
           CROSS JOIN LATERAL (
             SELECT id FROM deals
-            WHERE workspace_id = ${workspaceId} AND merged_into_id = parent.id
+            WHERE workspace_id = ${workspaceId}
+              AND merged_into_id >= parent.id AND merged_into_id <= parent.id
+            ORDER BY merged_into_id
             LIMIT ${LINEAGE_LOOKAHEAD}
           ) child
         )
@@ -74,7 +79,7 @@ export async function GET(request: Request) {
         SELECT event.id, event.workspace_id AS "workspaceId", event.deal_id AS "dealId",
                event.from_stage AS "fromStage", event.to_stage AS "toStage",
                event.from_label AS "fromLabel", event.to_label AS "toLabel",
-               event.changed_at AS "changedAt", event.lost_reason AS "lostReason",
+               event.lost_reason AS "lostReason",
                to_char(event.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorTime"
         FROM unnest(${sql.param(dealIds)}::integer[]) AS source(deal_id)
         CROSS JOIN LATERAL (
@@ -89,10 +94,12 @@ export async function GET(request: Request) {
       `);
       const page = rows.slice(0, PAGE_SIZE);
       const last = page.at(-1);
-      const events = [];
-      const mergedEvents = [];
+      const events: HistoryEvent[] = [];
+      const mergedEvents: HistoryEvent[] = [];
       for (const { cursorTime, ...event } of page) {
-        (event.dealId === dealId ? events : mergedEvents).push(event);
+        // Keep the millisecond ISO format of the response and full precision in the cursor.
+        const target = event.dealId === dealId ? events : mergedEvents;
+        target.push({ ...event, changedAt: cursorTime.slice(0, 23) + 'Z' });
       }
 
       return NextResponse.json({

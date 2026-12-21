@@ -81,6 +81,9 @@ async function checkDealHistoryPages(owner: Account, outsider: Account, targetId
     assert.equal(result.status, 200);
     assert.equal(result.data.historyIncomplete, false);
     assert.equal(result.data.mergedHistoryUnavailable, false);
+    for (const event of [...result.data.events, ...result.data.mergedEvents]) {
+      assert.match(event.changedAt, /^2025-01-0[12]T00:00:00\.\d{3}Z$/);
+    }
     const page = expected.slice(offset, offset + 50);
     assert.deepEqual(result.data.events.map((event: { id: number }) => event.id),
       page.filter(row => row.deal_id === targetId).map(row => row.id));
@@ -112,6 +115,13 @@ async function checkDealHistoryPages(owner: Account, outsider: Account, targetId
   assert.deepEqual(overflow.data.mergedEvents, []);
   assert.deepEqual(overflow.data.events.map((event: { id: number }) => event.id),
     expected.filter(row => row.deal_id === targetId).map(row => row.id));
+
+  const first = expected.find(row => row.deal_id === targetId);
+  assert.ok(first);
+  await client.query("UPDATE deal_stage_events SET from_stage = 'Lead' WHERE id = $1", [first.id]);
+  const legacyPage = await history(cursor);
+  assert.equal(legacyPage.status, 200);
+  assert.equal(legacyPage.data.historyIncomplete, true);
   console.log('Deal history checks passed: capped pages, timestamp precision and ID ordering, scoped transitive aliases, and lineage overflow.');
 }
 
