@@ -1,31 +1,111 @@
 import { NextResponse } from 'next/server';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { AccessError, workspaceAccess } from '../../../../server/auth';
 import { getDb } from '../../../../server/db';
-import { deals, dealStageEvents, recordLifecycleEvents } from '../../../../server/schema';
-
+import { deals, dealStageEvents } from '../../../../server/schema';
 import { dealTeamScope, visibleToRole } from '../../../../server/record-visibility';
 
-export const dynamic = 'force-dynamic';
-export async function GET(request: Request) { try {
-  const { workspaceId, role, user } = await workspaceAccess(request);
-  const dealId = Number(new URL(request.url).searchParams.get('dealId'));
-  if (!Number.isSafeInteger(dealId) || dealId < 1) throw new AccessError('Deal not found.', 404);
-  return await getDb().transaction(async tx => {
-    const [deal] = await tx.select({ id: deals.id, createdAt: deals.createdAt, stage: deals.stage }).from(deals).where(and(eq(deals.id, dealId), eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt), visibleToRole(deals, role), dealTeamScope(user.id))).limit(1);
-    if (!deal) throw new AccessError('Deal not found.', 404);
-    const events = await tx.select().from(dealStageEvents).where(and(eq(dealStageEvents.dealId, dealId), eq(dealStageEvents.workspaceId, workspaceId))).orderBy(dealStageEvents.changedAt, dealStageEvents.id);
-    const merges = await tx.select({ sourceId: recordLifecycleEvents.recordId, details: recordLifecycleEvents.details }).from(recordLifecycleEvents).where(and(eq(recordLifecycleEvents.workspaceId, workspaceId), eq(recordLifecycleEvents.recordType, 'deal'), eq(recordLifecycleEvents.action, 'merge')));
-    const mergedIds = new Set<number>();
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const merge of merges) if (typeof merge.details.targetId === 'number' && (merge.details.targetId === dealId || mergedIds.has(merge.details.targetId)) && !mergedIds.has(merge.sourceId)) { mergedIds.add(merge.sourceId); changed = true; }
+const PAGE_SIZE = 50;
+const MAX_MERGED_DEALS = 256;
+const LINEAGE_LOOKAHEAD = MAX_MERGED_DEALS + 2; // Current deal and one overflow row.
+
+type HistoryRow = typeof dealStageEvents.$inferSelect & { cursorTime: string };
+
+function parseCursor(value: string | null) {
+  if (value === null) return null;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z),(\d{1,10})$/.exec(value);
+  if (match) {
+    const [, changedAt, rawId] = match;
+    const millis = changedAt.slice(0, 23) + 'Z';
+    const date = new Date(millis);
+    const id = Number(rawId);
+    if (changedAt.slice(0, 4) !== '0000' && Number.isFinite(date.getTime()) &&
+        date.toISOString() === millis && id > 0 && id <= 2147483647) {
+      return { changedAt, id };
     }
-    const mergedEvents = mergedIds.size ? await tx.select().from(dealStageEvents).where(and(eq(dealStageEvents.workspaceId, workspaceId), inArray(dealStageEvents.dealId, [...mergedIds]))).orderBy(dealStageEvents.changedAt, dealStageEvents.id) : [];
-    return NextResponse.json({ events, mergedEvents, historyIncomplete: events.length === 0 || events[0].fromStage !== null });
-  }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
-} catch (error) {
-  if (error instanceof AccessError) return NextResponse.json({ error: error.message }, { status: error.status });
-  console.error('Deal history request failed', error);
-  return NextResponse.json({ error: 'Deal history is unavailable.' }, { status: 503 });
-} }
+  }
+  throw new AccessError('Invalid history cursor.', 400);
+}
+
+export const dynamic = 'force-dynamic';
+
+export async function GET(request: Request) {
+  try {
+    const { workspaceId, role, user } = await workspaceAccess(request);
+    const params = new URL(request.url).searchParams;
+    const dealId = Number(params.get('dealId'));
+    if (!Number.isSafeInteger(dealId) || dealId < 1 || dealId > 2147483647) {
+      throw new AccessError('Deal not found.', 404);
+    }
+    const cursor = parseCursor(params.get('cursor'));
+
+    return await getDb().transaction(async tx => {
+      const [deal] = await tx.select({ id: deals.id }).from(deals).where(and(
+        eq(deals.id, dealId), eq(deals.workspaceId, workspaceId), isNull(deals.deletedAt),
+        visibleToRole(deals, role), dealTeamScope(user.id),
+      )).limit(1);
+      if (!deal) throw new AccessError('Deal not found.', 404);
+
+      const [firstEvent] = await tx.select({ fromStage: dealStageEvents.fromStage }).from(dealStageEvents)
+        .where(and(eq(dealStageEvents.workspaceId, workspaceId), eq(dealStageEvents.dealId, dealId)))
+        .orderBy(dealStageEvents.changedAt, dealStageEvents.id).limit(1);
+
+      // Merge writes persist the same edge on the retired deal and in the audit log.
+      // The inner limit bounds fan-out per parent. The unsorted outer limit stops recursion.
+      const { rows: lineage } = await tx.execute<{ id: number }>(sql`
+        WITH RECURSIVE lineage(id) AS (
+          SELECT ${dealId}::integer
+          UNION
+          SELECT child.id
+          FROM lineage parent
+          CROSS JOIN LATERAL (
+            SELECT id FROM deals
+            WHERE workspace_id = ${workspaceId} AND merged_into_id = parent.id
+            LIMIT ${LINEAGE_LOOKAHEAD}
+          ) child
+        )
+        SELECT id FROM lineage LIMIT ${LINEAGE_LOOKAHEAD}
+      `);
+      const mergedHistoryUnavailable = lineage.length === LINEAGE_LOOKAHEAD;
+      const dealIds = mergedHistoryUnavailable ? [dealId] : lineage.map(row => row.id);
+
+      // An index seek per deal keeps the candidate set bounded before the global sort.
+      const { rows } = await tx.execute<HistoryRow>(sql`
+        SELECT event.id, event.workspace_id AS "workspaceId", event.deal_id AS "dealId",
+               event.from_stage AS "fromStage", event.to_stage AS "toStage",
+               event.from_label AS "fromLabel", event.to_label AS "toLabel",
+               event.changed_at AS "changedAt", event.lost_reason AS "lostReason",
+               to_char(event.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorTime"
+        FROM unnest(${sql.param(dealIds)}::integer[]) AS source(deal_id)
+        CROSS JOIN LATERAL (
+          SELECT * FROM deal_stage_events
+          WHERE workspace_id = ${workspaceId} AND deal_id = source.deal_id
+          ${cursor ? sql`AND (changed_at, id) > (${cursor.changedAt}::timestamptz, ${cursor.id}::integer)` : sql.empty()}
+          ORDER BY changed_at, id
+          LIMIT ${PAGE_SIZE + 1}
+        ) event
+        ORDER BY event.changed_at, event.id
+        LIMIT ${PAGE_SIZE + 1}
+      `);
+      const page = rows.slice(0, PAGE_SIZE);
+      const last = page.at(-1);
+      const events = [];
+      const mergedEvents = [];
+      for (const { cursorTime, ...event } of page) {
+        (event.dealId === dealId ? events : mergedEvents).push(event);
+      }
+
+      return NextResponse.json({
+        events,
+        mergedEvents,
+        historyIncomplete: !firstEvent || firstEvent.fromStage !== null,
+        mergedHistoryUnavailable,
+        nextCursor: rows.length > PAGE_SIZE && last ? `${last.cursorTime},${last.id}` : null,
+      });
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+  } catch (error) {
+    if (error instanceof AccessError) return NextResponse.json({ error: error.message }, { status: error.status });
+    console.error('Deal history request failed', error);
+    return NextResponse.json({ error: 'Deal history is unavailable.' }, { status: 503 });
+  }
+}

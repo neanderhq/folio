@@ -153,6 +153,7 @@
     {"idx": 22, "version": "7", "when": 1797400000000, "tag": "0022_stage_batch_receipts", "breakpoints": true},
     {"idx": 23, "version": "7", "when": 1797400000001, "tag": "0023_deal_pipelines", "breakpoints": true},
     {"idx": 24, "version": "7", "when": 1797400000002, "tag": "0024_intake_territories", "breakpoints": true},
-    {"idx": 25, "version": "7", "when": 1797400000003, "tag": "0025_sales_teams", "breakpoints": true}
+    {"idx": 25, "version": "7", "when": 1797400000003, "tag": "0025_sales_teams", "breakpoints": true},
+    {"idx": 26, "version": "7", "when": 1797400000004, "tag": "0026_deal_history_indexes", "breakpoints": true}
   ]
 }

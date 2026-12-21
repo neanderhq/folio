@@ -1,5 +1,6 @@
 import { DEFAULT_PIPELINE_ID, type PipelineStage } from '../shared/pipelines';
 import type { ListViewConfig } from '../shared/lists';
+import { sql } from 'drizzle-orm';
 import { pgTable, serial, varchar, text, integer, timestamp, date, boolean, index, uuid, primaryKey, jsonb, uniqueIndex, foreignKey } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('crm_users', { id: uuid('id').defaultRandom().primaryKey(), email: varchar('email', { length: 254 }).notNull().unique(), passwordHash: text('password_hash'), providerUid: varchar('provider_uid', {length:128}).unique(), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull() });
@@ -56,6 +57,7 @@ export const deals = pgTable('deals', {
   version: integer('version').notNull().default(1),
   deletedAt: timestamp('deleted_at', { withTimezone: true }), mergedIntoId: integer('merged_into_id'), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('deals_company_idx').on(t.companyId), index('deals_person_idx').on(t.personId), index('deals_stage_idx').on(t.stage), index('deals_name_idx').on(t.name), index('deals_team_idx').on(t.workspaceId, t.teamId),
+  index('deals_merge_target_idx').on(t.workspaceId, t.mergedIntoId).where(sql`${t.mergedIntoId} IS NOT NULL`),
   foreignKey({ name: 'deals_workspace_team_fk', columns: [t.workspaceId, t.teamId], foreignColumns: [salesTeams.workspaceId, salesTeams.id] }),
 ]);
 export const dealStageEvents = pgTable('deal_stage_events', {
@@ -68,7 +70,7 @@ export const dealStageEvents = pgTable('deal_stage_events', {
   toLabel: varchar('to_label', { length: 160 }),
   changedAt: timestamp('changed_at', { withTimezone: true }).defaultNow().notNull(),
   lostReason: varchar('lost_reason', { length: 500 }),
-}, t => [index('deal_stage_events_workspace_idx').on(t.workspaceId, t.dealId, t.changedAt)]);
+}, t => [index('deal_stage_events_page_idx').on(t.workspaceId, t.dealId, t.changedAt, t.id)]);
 export const notes = pgTable('notes', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
   id: serial('id').primaryKey(), targetType: varchar('target_type', { length: 20 }).notNull(),

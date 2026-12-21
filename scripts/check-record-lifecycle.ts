@@ -39,6 +39,82 @@ const makeDeal = async (a: Account, name: string, companyId: number, personId: n
   const row = await call(crmPost, 'POST', a, { type: 'deal', name, companyId, personId, stage: 'Lead', owner: 'Tester', currency: 'USD', valueCents: 100 }); assert.equal(row.status, 201, JSON.stringify(row.data)); return row.data;
 };
 const resolutions = (preview: Record<string, any>, choices: Record<string, 'source' | 'target'> = {}) => Object.fromEntries(preview.conflicts.map((conflict: any) => [conflict.key, choices[conflict.key] || 'target']));
+async function checkDealHistoryPages(owner: Account, outsider: Account, targetId: number, sourceId: number, ancestorId: number, unrelatedTargetId: number) {
+  const lineage = [targetId, sourceId, ancestorId];
+  const history = (cursor?: string) => call(dealHistoryGet, 'GET', owner, undefined,
+    `?${new URLSearchParams({ dealId: String(targetId), ...(cursor === undefined ? {} : { cursor }) })}`);
+
+  // More unrelated merges than the lookup budget must leave the relevant lineage available.
+  await client.query(`
+    WITH unrelated AS (
+      INSERT INTO deals (workspace_id, name, company_id, person_id, owner, pipeline_id, deleted_at, merged_into_id)
+      SELECT d.workspace_id, 'Fictional merged deal ' || n, d.company_id, d.person_id,
+             d.owner, d.pipeline_id, now(), d.id
+      FROM deals d CROSS JOIN generate_series(1, 270) n
+      WHERE d.id = $1 AND d.workspace_id = $2
+      RETURNING id
+    ), audit AS (
+      INSERT INTO crm_record_lifecycle_events (workspace_id, actor_id, record_type, record_id, action, details)
+      SELECT $2, $3, 'deal', id, 'merge', jsonb_build_object('targetId', $1::integer) FROM unrelated
+    )
+    INSERT INTO deal_stage_events (workspace_id, deal_id, to_stage)
+    SELECT $2, id, 'Lead' FROM unrelated
+  `, [unrelatedTargetId, owner.workspaceId, owner.id]);
+
+  await client.query(`UPDATE deal_stage_events SET changed_at = '2025-01-01T00:00:00Z'
+    WHERE workspace_id = $1 AND deal_id = ANY($2::integer[])`, [owner.workspaceId, lineage]);
+  await client.query(`
+    INSERT INTO deal_stage_events (workspace_id, deal_id, from_stage, to_stage, changed_at)
+    SELECT $1, ids[(n % 3) + 1], 'Lead', 'Proposal',
+      '2025-01-02T00:00:00.123456Z'::timestamptz
+        + CASE WHEN n % 5 = 0 THEN interval '1 microsecond' ELSE interval '0' END
+    FROM generate_series(1, 120) n CROSS JOIN (SELECT $2::integer[] AS ids) input
+  `, [owner.workspaceId, lineage]);
+
+  const { rows: expected } = await client.query<{ id: number; deal_id: number }>(`
+    SELECT id, deal_id FROM deal_stage_events WHERE workspace_id = $1 AND deal_id = ANY($2::integer[])
+    ORDER BY changed_at, id
+  `, [owner.workspaceId, lineage]);
+  let cursor: string | undefined;
+  for (let offset = 0; offset < expected.length; offset += 50) {
+    const result = await history(cursor);
+    assert.equal(result.status, 200);
+    assert.equal(result.data.historyIncomplete, false);
+    assert.equal(result.data.mergedHistoryUnavailable, false);
+    const page = expected.slice(offset, offset + 50);
+    assert.deepEqual(result.data.events.map((event: { id: number }) => event.id),
+      page.filter(row => row.deal_id === targetId).map(row => row.id));
+    assert.deepEqual(result.data.mergedEvents.map((event: { id: number }) => event.id),
+      page.filter(row => row.deal_id !== targetId).map(row => row.id));
+    const next = result.data.nextCursor;
+    if (offset + 50 < expected.length) {
+      assert.equal(typeof next, 'string');
+      assert.notEqual(next, cursor);
+      cursor = next;
+    } else {
+      assert.equal(next, null);
+    }
+  }
+  assert.ok(cursor);
+  const outsiderQuery = new URLSearchParams({ dealId: String(targetId), cursor });
+  assert.equal((await call(dealHistoryGet, 'GET', outsider, undefined, `?${outsiderQuery}`)).status, 404);
+  for (const invalid of ['', 'bad-cursor', '2025-02-30T00:00:00.000000Z,1', '2025-01-01T00:00:00.000000Z,2147483648']) {
+    assert.equal((await history(invalid)).status, 400);
+  }
+
+  await client.query('UPDATE deals SET merged_into_id = $1, deleted_at = now() WHERE id = $2 AND workspace_id = $3',
+    [targetId, unrelatedTargetId, owner.workspaceId]);
+  const overflow = await history();
+  await client.query('UPDATE deals SET merged_into_id = NULL, deleted_at = NULL WHERE id = $1 AND workspace_id = $2',
+    [unrelatedTargetId, owner.workspaceId]);
+  assert.equal(overflow.status, 200);
+  assert.equal(overflow.data.mergedHistoryUnavailable, true);
+  assert.deepEqual(overflow.data.mergedEvents, []);
+  assert.deepEqual(overflow.data.events.map((event: { id: number }) => event.id),
+    expected.filter(row => row.deal_id === targetId).map(row => row.id));
+  console.log('Deal history checks passed: capped pages, timestamp precision and ID ordering, scoped transitive aliases, and lineage overflow.');
+}
+
 async function main() {
   await client.connect();
   try {
@@ -134,11 +210,20 @@ async function main() {
     const afterRejectedMerge = await call(crmGet, 'GET', owner);
     assert.equal(afterRejectedMerge.data.deals.find((d: any) => d.id === survivorDeal.id).companyId, target.id);
     assert.equal(afterRejectedMerge.data.people.find((p: any) => p.id === targetPerson.id).companyId, target.id);
+    const ancestorDeal = await makeDeal(owner, 'Earlier merged deal', target.id, targetPerson.id);
+    const ancestorPreview = await call(lifePost, 'POST', owner, { action: 'previewMerge', type: 'deal', sourceId: ancestorDeal.id, targetId: sourceDeal.id });
+    assert.equal(ancestorPreview.status, 200, JSON.stringify(ancestorPreview.data));
+    assert.equal((await call(lifePost, 'POST', owner, {
+      action: 'merge', type: 'deal', sourceId: ancestorDeal.id, targetId: sourceDeal.id,
+      snapshot: ancestorPreview.data.snapshot, resolutions: resolutions(ancestorPreview.data),
+    })).status, 200);
     const dealPreview = await call(lifePost, 'POST', owner, { action: 'previewMerge', type: 'deal', sourceId: sourceDeal.id, targetId: targetDeal.id }); assert.equal(dealPreview.status, 200);
     assert.equal((await call(lifePost, 'POST', owner, { action: 'merge', type: 'deal', sourceId: sourceDeal.id, targetId: targetDeal.id, snapshot: dealPreview.data.snapshot, resolutions: resolutions(dealPreview.data) })).status, 200);
     assert.equal((await call(lifeGet, 'GET', owner, undefined, `?action=resolve&type=deal&id=${sourceDeal.id}`)).data.id, targetDeal.id);
     const stageHistory = await call(dealHistoryGet, 'GET', owner, undefined, `?dealId=${targetDeal.id}`);
     assert.equal(stageHistory.status, 200); assert.ok(stageHistory.data.mergedEvents.some((event: any) => event.dealId === sourceDeal.id));
+    assert.ok(stageHistory.data.mergedEvents.some((event: any) => event.dealId === ancestorDeal.id));
+    await checkDealHistoryPages(owner, outsider, targetDeal.id, sourceDeal.id, ancestorDeal.id, survivorDeal.id);
     const history = await call(lifeGet, 'GET', owner, undefined, `?action=history&type=deal&id=${targetDeal.id}`);
     assert.equal(history.status, 200); assert.ok(history.data.events.some((event: any) => event.action === 'merge' && event.recordId === sourceDeal.id));
     const dealList = await call(listsPost, 'POST', owner, { action: 'create', name: 'Recoverable pipeline', objectType: 'deal', visibility: 'shared' }); assert.equal(dealList.status, 201);
