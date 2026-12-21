@@ -18,7 +18,6 @@ type HistoryPage = {
   events: Event[];
   mergedEvents: Event[];
   historyIncomplete: boolean;
-  mergedHistoryUnavailable: boolean;
   nextCursor: string | null;
 };
 
@@ -67,7 +66,6 @@ function HistoryPanel({ workspaceId, dealId }: { workspaceId: string; dealId: nu
     {loading && <p role="status">Loading stage history…</p>}
     {error && <p role="alert">{error}</p>}
     {page?.historyIncomplete && <p className="muted">Older stage changes were not recorded, so this history starts with the first tracked change.</p>}
-    {page?.mergedHistoryUnavailable && <p className="muted">This deal has too many merged records to display their stage history.</p>}
     {!loading && !error && page && <>
       {page.events.map(event => <HistoryEntry key={event.id} event={event} />)}
       {page.mergedEvents.length > 0 && <>

@@ -57,20 +57,23 @@ export const deals = pgTable('deals', {
   version: integer('version').notNull().default(1),
   deletedAt: timestamp('deleted_at', { withTimezone: true }), mergedIntoId: integer('merged_into_id'), createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 }, t => [index('deals_company_idx').on(t.companyId), index('deals_person_idx').on(t.personId), index('deals_stage_idx').on(t.stage), index('deals_name_idx').on(t.name), index('deals_team_idx').on(t.workspaceId, t.teamId),
-  index('deals_merge_target_idx').on(t.workspaceId, t.mergedIntoId).where(sql`${t.mergedIntoId} IS NOT NULL`),
   foreignKey({ name: 'deals_workspace_team_fk', columns: [t.workspaceId, t.teamId], foreignColumns: [salesTeams.workspaceId, salesTeams.id] }),
 ]);
 export const dealStageEvents = pgTable('deal_stage_events', {
   id: serial('id').primaryKey(),
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
   dealId: integer('deal_id').notNull().references(() => deals.id, { onDelete: 'cascade' }),
+  historyTargetId: integer('history_target_id'),
   fromStage: varchar('from_stage', { length: 20 }),
   toStage: varchar('to_stage', { length: 20 }).notNull(),
   fromLabel: varchar('from_label', { length: 160 }),
   toLabel: varchar('to_label', { length: 160 }),
   changedAt: timestamp('changed_at', { withTimezone: true }).defaultNow().notNull(),
   lostReason: varchar('lost_reason', { length: 500 }),
-}, t => [index('deal_stage_events_page_idx').on(t.workspaceId, t.dealId, t.changedAt, t.id)]);
+}, t => [
+  index('deal_stage_events_page_idx').on(t.workspaceId, t.dealId, t.changedAt, t.id),
+  index('deal_stage_events_history_page_idx').on(t.workspaceId, sql`COALESCE(${t.historyTargetId}, ${t.dealId})`, t.changedAt, t.id),
+]);
 export const notes = pgTable('notes', {
   workspaceId: uuid('workspace_id').references(() => workspaces.id),
   id: serial('id').primaryKey(), targetType: varchar('target_type', { length: 20 }).notNull(),
