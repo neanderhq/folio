@@ -25,13 +25,13 @@ export function invitationMessage(input:{email:string;workspace:string;role:stri
 }
 
 export function accountMessage(purpose:'verify'|'reset',email:string,url:string){
- const title=purpose==='verify'?'Verify your email for Folio':'Reset your Folio password';
+ const title=purpose==='verify'?'Verify your email for Neander CRM':'Reset your Neander CRM password';
  const paragraphs=purpose==='verify'
   ? [`A Neander CRM account was created with ${email}.`,`Confirm this email address before creating or joining a company workspace.`]
   : [`We received a request to reset the Neander CRM password for ${email}.`,`Choose a new password using the secure link below. Your password stays unchanged until you complete the reset.`];
  const actionLabel=purpose==='verify'?'Verify email':'Reset password';
  const footer=purpose==='verify'
-  ? 'If you did not create this account, ignore this email. Verification does not join a workspace automatically. If the link no longer works, request a new verification email in Folio.'
-  : 'If you did not request this reset, ignore this email. If the link has expired or was already used, request a new reset email in Folio.';
+  ? 'If you did not create this account, ignore this email. Verification does not join a workspace automatically. If the link no longer works, request a new verification email in Neander CRM.'
+  : 'If you did not request this reset, ignore this email. If the link has expired or was already used, request a new reset email in Neander CRM.';
  return {subject:title,text:`${title}\n\n${paragraphs.join('\n\n')}\n\n${actionLabel}:\n${url}\n\n${footer}`,html:renderTransactionalEmail({title,preview:paragraphs[1],paragraphs,actionLabel,actionUrl:url,footer})};
 }
