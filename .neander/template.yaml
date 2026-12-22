@@ -1,7 +1,7 @@
 contract_version: 1
 minimum_neander_release: "2026.12.1797358504"
 id: attio
-title: CRM
+title: Neander CRM
 description: |
   Keep relationships and next steps together in a private CRM workspace.
   Track companies, people and deals, create automatic stage-entry follow-up
