@@ -520,3 +520,6 @@ select:not([multiple]):not([size]):dir(rtl) { background-position: left 12px cen
 
 .heading:has(+ :is(.success, .alert, .warning)) { margin-bottom: 12px; }
 :is(.success, .alert, .warning) + .feature-card-grid { margin-top: 12px; }
+
+/* Product identity */
+.brandmark { background: #0e7490; color: #fff; }
