@@ -322,7 +322,7 @@ async function verifiedSession(address, token) {
   while (!code && Date.now() < deadline) {
     const list = await mail('/messages', 200, { token });
     for (const item of list['hydra:member'] || []) {
-      if (item.subject !== 'Verify your email for Folio') continue;
+      if (item.subject !== 'Verify your email for Neander CRM') continue;
       const message = await mail('/messages/' + encodeURIComponent(item.id), 200, { token });
       assert.ok(message.text && message.html?.length, 'Actual received HTML and plain-text alternatives');
       for (const raw of message.text.match(/https?:\/\/[^\s]+/g) || []) {

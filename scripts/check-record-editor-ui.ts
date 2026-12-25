@@ -72,7 +72,7 @@ async function main() {
     await page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }).waitFor();
     for (const width of [1440, 1024]) {
       await page.setViewportSize({ width, height: 960 });
-      const accountControl = page.getByRole('complementary').getByRole('button', { name: `Folio ${account.user.email}`, exact: true });
+      const accountControl = page.getByRole('complementary').getByRole('button', { name: `Neander CRM ${account.user.email}`, exact: true });
       assert.equal(await accountControl.evaluate(element => {
         const sidebar = element.closest('aside');
         if (!sidebar) return false;

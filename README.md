@@ -1,12 +1,12 @@
-# Folio
+# Neander CRM
 
 A workspace CRM for companies, contacts, deals and the work around them.
 
-**Product inspiration:** Attio-inspired relationship management, with its own Folio branding.
+**Product inspiration:** Attio-inspired relationship management, with its own Neander CRM branding.
 
-**Neander library:** Folio · **Category:** Sales & CRM
+**Neander library:** Neander CRM · **Category:** Sales & CRM
 
-![Folio with fictional sample data](.neander/screenshots/cover.png)
+![Neander CRM with fictional sample data](.neander/screenshots/cover.png)
 
 ## What you can build
 
@@ -21,7 +21,7 @@ A workspace CRM for companies, contacts, deals and the work around them.
 
 ## How this fits into Neander
 
-This is the open-source app behind Neander’s **Folio** starter. You can
+This is the open-source app behind the **Neander CRM** starter. You can
 develop it locally with disposable provider fixtures. Neander is the supported
 deployment target and provisions its database, native identity and invitation email.
 
