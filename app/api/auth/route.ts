@@ -22,7 +22,7 @@ export async function POST(request:Request){try{
    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${email}))`);
    const [native]=await tx.select().from(users).where(eq(users.providerUid,identity.uid)).limit(1);
    const [matchingEmail]=await tx.select().from(users).where(eq(users.email,email)).limit(1);
-   if(native&&matchingEmail&&native.id!==matchingEmail.id)throw new AccessError('This verified email belongs to another Folio profile. No profiles have been merged.',409);
+   if(native&&matchingEmail&&native.id!==matchingEmail.id)throw new AccessError('This verified email belongs to another Neander CRM profile. No profiles have been merged.',409);
    const existing=native||matchingEmail;
    if(existing?.providerUid&&existing.providerUid!==identity.uid)throw new AccessError('This account is linked to another identity. Contact your workspace admin.',409);
    if(existing){await tx.update(users).set({providerUid:identity.uid,passwordHash:null,email}).where(eq(users.id,existing.id));return existing}

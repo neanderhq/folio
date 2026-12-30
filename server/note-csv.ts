@@ -63,7 +63,7 @@ function readRows({ headers, rows }: Parsed, mapping: Record<string, string>): P
       ? { type, id } : undefined;
     const rejected = (message: string): Planned => ({ row, action: 'error', target, message });
     if (cells.length !== headers.length) return rejected('Row has the wrong number of cells.');
-    if (!target) return rejected('Use a person or deal and its numeric Folio record ID. Names and other ambiguous keys are invalid.');
+    if (!target) return rejected('Use a person or deal and its numeric Neander CRM record ID. Names and other ambiguous keys are invalid.');
     if (!sourceNoteId || sourceNoteId.length > 200) return rejected('Source note ID must be 1–200 characters.');
     if (!body.trim() || body.length > 2000) return rejected('Note body must be 1–2,000 characters.');
     const sourceTimestamp = timestamp(rawTimestamp.trim());

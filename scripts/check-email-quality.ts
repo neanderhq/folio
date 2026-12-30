@@ -25,7 +25,7 @@ async function main(){
    const messageId=await sendInvitation({...input,email,url});assert.equal(messageId,fixture.state.messages.at(-1)!.MessageId);
    const payload=fixture.state.messages.at(-1)!.input,message=payload.Content.Simple,html=message.Body.Html?.Data,text=message.Body.Text?.Data;
    assert.equal(payload.FromEmailAddress,'Folio <invite@fictional.example.test>');assert.equal(payload.ConfigurationSetName,'folio-fictional');assert.deepEqual(payload.Destination.ToAddresses,[email]);
-   assert.equal(message.Subject.Data,'Invitation to '+input.workspace+' on Folio');assert.equal(message.Body.Html.Charset,'UTF-8');assert.equal(message.Body.Text.Charset,'UTF-8');assert(html&&text);
+   assert.equal(message.Subject.Data,'Invitation to '+input.workspace+' on Neander CRM');assert.equal(message.Body.Html.Charset,'UTF-8');assert.equal(message.Body.Text.Charset,'UTF-8');assert(html&&text);
    // This is the existing shipped text, independent of the new HTML renderer.
    assert.equal(text,'You were invited to '+input.workspace+' as '+input.role+'.\n\nSign in with '+email+', verify your email, then explicitly accept:\n'+url+'\n\nThis link expires in seven days. Ignore it if you did not expect an invitation. CRM records are shared within the company; personal captured email remains private.');
    if(out){writeFileSync(join(out,'invitation-'+index+'.json'),JSON.stringify(payload,null,2)+'\n');writeFileSync(join(out,'invitation-'+index+'.html'),html);}
