@@ -33,7 +33,7 @@
     "drizzle-orm": "0.45.4",
     "email-addresses": "5.0.0",
     "firebase": "13.4.0",
-    "firebase-admin": "14.5.1",
+    "firebase-admin": "14.7.0",
     "google-auth-library": "11.3.4",
     "lucide-react": "1.23.0",
     "next": "16.5.0",
